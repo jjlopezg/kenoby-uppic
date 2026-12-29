@@ -20,6 +20,31 @@ En **Inicio → Ajustes** o con **+**, crea, renombra o borra espacios y marca l
 
 En **Ajustes → Sensores**, añade, cambia o quita lecturas de la cabecera. Puedes elegir otro sensor, un nombre visible y un icono. Cada sensor físico se define en `config.json`. Usa un `id` único y estable para conservar la selección aunque cambie el nombre del sensor.
 
+## Multimedia
+
+Pulsa **Multimedia** junto a los espacios. En **Ajustes → Espacios y tarjetas** puedes añadir una tarjeta para cada fuente. También puedes crear accesos rápidos desde Inicio. Los accesos anteriores de YouTube y Spotify abren ahora su sección del panel.
+
+- **Radio online** reproduce el enlace directo de la emisión que introduzcas. Usa un formato compatible con el navegador, por ejemplo MP3. La página de la emisora y los archivos de listas de reproducción no son enlaces directos.
+- **Spotify** admite enlaces de `open.spotify.com` a listas, álbumes, artistas, canciones, episodios y programas. El reproductor oficial puede limitarse a una previsualización. Usa **Abrir en la web** para acceder al servicio completo.
+- **YouTube** admite vídeos y listas de reproducción. Si el propietario impide la reproducción integrada, usa **Abrir en la web**. El vídeo se cierra al salir.
+- **Amazon Music** abre una ventana independiente de Chromium, Chrome o Edge. Deja el enlace vacío para entrar en `music.amazon.es` o pega un enlace de ese dominio. Si no tienes teclado, desmarca **Pantalla completa** antes de abrir la ventana. Inicia sesión en Amazon. Si el panel no encuentra el navegador, indica su ejecutable en `apps.browser` o utiliza el enlace web.
+- **Local y USB** abre el selector de archivos del navegador. Selecciona uno o varios audios de una unidad montada. El panel reproduce la cola en orden y permite cambiar de pista. Los archivos permanecen en el equipo y hay que seleccionarlos de nuevo al recargar la página.
+
+Pulsa **Guardar** para añadir un enlace a **Favoritos**. Puedes darle un nombre o guardar de nuevo el mismo enlace para renombrarlo. El navegador guarda los enlaces en este perfil. Evita guardar direcciones con claves o tokens privados.
+
+**Volver al panel** mantiene la radio y la cola local mientras cambias de espacio. Toca de nuevo **Multimedia** para recuperar los controles. **Parar** detiene el audio. El icono de altavoz controla la salida predeterminada en Linux si hay una sesión activa de PipeWire con WirePlumber y `wpctl`. En la demo o sin ese mezclador solo controla la radio y la cola local.
+
+### Probar Multimedia
+
+Desde la raíz del proyecto, ejecuta las pruebas de Python. La prueba táctil adicional requiere Node.js 20 o posterior, el paquete `playwright` y Chrome. Admite `BROWSER_CHANNEL=msedge` y la variable `PYTHON` para indicar otro ejecutable de Python.
+
+```sh
+python -m unittest discover -s tests -v
+node --test tests/multimedia.test.cjs
+```
+
+La prueba táctil arranca un servidor de demo en un puerto libre, reproduce WAV silenciosos e intercepta las solicitudes a proveedores externos. La reproducción protegida y el volumen de la Pi requieren una comprobación en el equipo físico.
+
 ## Conectar la Raspberry Pi y los dispositivos
 
 Copia `config.example.json` a `config.json` y adapta `devices`, `sensors` y los ejecutables de `apps`. Arranca el panel sin `--demo`. Si quieres permitir **Inicio → Apagar**, arranca en Linux con `--allow-shutdown` desde una sesión local autorizada por el sistema.

@@ -11,6 +11,10 @@ const shortcutTargets = {
   youtube: ["YouTube", "video"],
   browser: ["Chrome", "browser"],
   spotify: ["Spotify", "spotify"],
+  multimedia: ["Multimedia", "music"],
+  amazon: ["Amazon Music", "amazon"],
+  radio: ["Radio online", "radio"],
+  local: ["Local y USB", "music"],
   web: ["Dirección web", "browser"],
 };
 let saved;
@@ -207,11 +211,11 @@ function registerCameras() {
 function renderCard(card) {
   const tile = node("article", "card");
   tile.dataset.on = String(card.on === true);
-  tile.append(icon(card.kind === "app" ? "spotify" : card.kind, "device-icon"),
+  tile.append(icon(card.kind === "app" ? shortcutTargets[card.app][1] : card.kind, "device-icon"),
     node("div", "card-title", card.label));
   if (card.kind === "camera" || card.kind === "app") {
     tile.append(button(card.kind === "camera" ? "Ver directo" : "Abrir",
-      () => card.kind === "camera" ? showCamera(card) : launch("spotify"), "card-open"));
+      () => card.kind === "camera" ? showCamera(card) : launch(card.app), "card-open"));
     return tile;
   }
   const toggle = button("", () => changePower(card), "switch");
@@ -298,7 +302,9 @@ async function refresh() {
     }
     for (const camera of result.cameras) catalog.set(`camera:${camera.id}`, { ...camera, kind: "camera" });
     registerCameras();
-    catalog.set("app:spotify", { kind: "app", label: "Spotify" });
+    for (const app of ["multimedia", "spotify", "youtube", "amazon", "radio", "local"]) {
+      catalog.set(`app:${app}`, { kind: "app", app, label: shortcutTargets[app][0] });
+    }
     if (!Array.isArray(spaces) || !spaces.length) {
       spaces = result.spaces?.length ? result.spaces : [
         { id: "casa", label: "Casa", cards: result.devices.map(d => d.id) },
@@ -984,6 +990,7 @@ function setHomeMenu(open) {
 }
 
 async function launch(app) {
+  if (app === "multimedia" || multimedia.hasSource(app)) return multimedia.open(app);
   try { await request("/api/launch", { app }); } catch (error) { notify(error.message); }
 }
 

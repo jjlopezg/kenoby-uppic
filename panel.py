@@ -26,6 +26,8 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/panel.css": ("panel.css", "text/css"),
     "/panel.js": ("panel.js", "text/javascript"),
+    "/multimedia.css": ("multimedia.css", "text/css"),
+    "/multimedia.js": ("multimedia.js", "text/javascript"),
 }
 LINKS = {"youtube": "https://www.youtube.com/", "spotify": "https://open.spotify.com/"}
 
@@ -39,6 +41,22 @@ def optional_text(path):
 
 def secret_field(field):
     return field.get("secret") or field.get("type") == "password"
+
+
+def default_browser():
+    for name in ("chromium", "chromium-browser", "google-chrome", "msedge", "chrome"):
+        path = shutil.which(name)
+        if path:
+            return path
+    if sys.platform == "win32":
+        for root in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            if not os.environ.get(root):
+                continue
+            for name in ("Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"):
+                path = Path(os.environ[root]) / name
+                if path.is_file():
+                    return str(path)
+    return ""
 
 
 class Panel:
@@ -449,7 +467,30 @@ class Panel:
                     networks[name] = candidate
         return {"networks": sorted(networks.values(), key=lambda net: (not net["active"], -net["signal"]))}
 
-    def launch(self, app):
+    def volume(self, level=None, muted=None):
+        mixer = shutil.which("wpctl") if not self.demo and sys.platform.startswith("linux") else None
+        if not mixer:
+            return {"system": False}
+
+        def run(action, *args):
+            return subprocess.run(
+                [mixer, action, "@DEFAULT_AUDIO_SINK@", *args],
+                env={**os.environ, "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
+                capture_output=True, text=True, timeout=2, check=True,
+            ).stdout
+
+        if level is not None:
+            run("set-volume", f"{level}%")
+        if muted is not None:
+            run("set-mute", "1" if muted else "0")
+        result = run("get-volume")
+        match = re.search(r"Volume:\s*([0-9]+(?:\.[0-9]+)?)", result)
+        if not match:
+            raise OSError("No se pudo leer el volumen.")
+        return {"system": True, "level": min(100, round(float(match[1]) * 100)),
+                "muted": "[MUTED]" in result}
+
+    def launch(self, app, url=None, fullscreen=True):
         commands = self.config.get("apps", {})
         if app == "wifi":
             if self.demo:
@@ -458,12 +499,12 @@ class Panel:
         elif app == "ictest":
             command = commands.get("ictest") or ["t48-programmer"]
         else:
-            browser = commands.get("browser") or [
-                next((name for name in ("chromium", "chromium-browser", "google-chrome",
-                                        "msedge") if shutil.which(name)), "")
-            ]
-            command = list(browser)
-            if app in LINKS:
+            command = list(commands.get("browser") or [default_browser()])
+            if app == "amazon":
+                if fullscreen:
+                    command.append("--start-fullscreen")
+                command.append("--app=" + url)
+            elif app in LINKS:
                 command.append(LINKS[app])
         executable = shutil.which(command[0]) if command and command[0] else None
         if not executable:
@@ -501,6 +542,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, self.panel.snapshot())
         if path == "/api/network":
             return self.reply(200, self.panel.network_status())
+        if path == "/api/volume":
+            try:
+                return self.reply(200, self.panel.volume())
+            except (OSError, subprocess.SubprocessError):
+                return self.reply(200, {"system": False})
         if path == "/api/integrations":
             return self.reply(200, self.panel.integrations())
         if path == "/api/system":
@@ -549,6 +595,22 @@ class Handler(BaseHTTPRequestHandler):
                 if on is None:
                     return self.reply(409, {"error": "Dispositivo sin configurar"})
                 return self.reply(200, {"on": on})
+            if path == "/api/volume":
+                level, muted = data.get("level"), data.get("muted")
+                if (level is None and muted is None
+                        or level is not None and (type(level) is not int or not 0 <= level <= 100)
+                        or muted is not None and type(muted) is not bool):
+                    return self.reply(400, {"error": "Volumen no válido."})
+                return self.reply(200, self.panel.volume(level, muted))
+            if path == "/api/launch" and data.get("app") == "amazon":
+                url = data.get("url", "https://music.amazon.es/")
+                if not isinstance(url, str) or not re.fullmatch(r"https://music\.amazon\.es/[^\s\\\x00-\x1f]*", url):
+                    return self.reply(400, {"error": "Usa un enlace de music.amazon.es."})
+                fullscreen = data.get("fullscreen", True)
+                if type(fullscreen) is not bool:
+                    return self.reply(400, {"error": "Modo de ventana no válido."})
+                self.panel.launch("amazon", url, fullscreen)
+                return self.reply(200, {"ok": True})
             if path == "/api/launch" and data.get("app") in ("ictest", "browser", "wifi", *LINKS):
                 self.panel.launch(data["app"])
                 return self.reply(200, {"ok": True})

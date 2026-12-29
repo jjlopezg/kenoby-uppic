@@ -22,11 +22,16 @@
     <Content Include="index.html" />
     <Content Include="panel.css" />
     <Content Include="panel.js" />
+    <Content Include="multimedia.js" />
+    <Content Include="multimedia.css" />
+    <Compile Include="tests\test_multimedia.py" />
+    <Content Include="tests\multimedia.test.cjs" />
     <Content Include="config.example.json" />
     <Content Include="README.md" />
   </ItemGroup>
   <ItemGroup>
     <Folder Include="integrations\" />
+    <Folder Include="tests\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
 </Project>
