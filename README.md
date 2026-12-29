@@ -34,16 +34,27 @@ Pulsa **Guardar** para añadir un enlace a **Favoritos**. Puedes darle un nombre
 
 **Volver al panel** mantiene la radio y la cola local mientras cambias de espacio. Toca de nuevo **Multimedia** para recuperar los controles. **Parar** detiene el audio. El icono de altavoz controla la salida predeterminada en Linux si hay una sesión activa de PipeWire con WirePlumber y `wpctl`. En la demo o sin ese mezclador solo controla la radio y la cola local.
 
+### Spotify Premium opcional
+
+En **Multimedia → Spotify** puedes seguir usando el reproductor por enlace sin configurar nada. **Usar Spotify Premium** abre un reproductor exclusivo para Spotify en la misma pestaña. Al entrar se detiene el audio anterior y se vacía la cola de archivos locales. El reproductor está pensado para uso personal. Consulta las [condiciones de Spotify para desarrolladores](https://developer.spotify.com/personal/documentation/policy).
+
+1. Con tu cuenta Premium, crea una app personal en el [Dashboard de Spotify](https://developer.spotify.com/dashboard). El reproductor utiliza Web API y Web Playback SDK.
+2. En **Redirect URIs**, guarda la dirección que muestra el panel. Por defecto es `http://127.0.0.1:8765/spotify/callback`. Si cambias el puerto, copia la dirección que aparece en pantalla. Spotify exige la IP explícita para la redirección local.
+3. Copia el **Client ID** público de la app en el panel y pulsa **Conectar con Spotify**. La contraseña se introduce únicamente en Spotify. No pegues el Client Secret ni tokens. Para conectar otra cuenta, autorízala en **User Management** de la app.
+4. Toca una lista, pega un enlace de canción, artista, álbum o lista, o selecciona **Kenoby & Uppic** en Spotify Connect. Puedes pausar, cambiar de pista y ajustar el volumen de Spotify. Si el navegador no admite contenido protegido, revisa Widevine o utiliza el reproductor web de Spotify.
+
+El navegador usa [OAuth con PKCE](https://developer.spotify.com/personal/documentation/web-api/concepts/authorization-code-pkce-flow). Pide los permisos del SDK, control de reproducción y lectura de listas privadas. El panel no consulta el correo ni guarda el perfil. El navegador recuerda el Client ID público y guarda temporalmente la solicitud de acceso en la pestaña durante la autorización. Los tokens y las listas quedan en memoria. Al desconectar, recargar o volver al panel se cierra la sesión del reproductor. En un equipo compartido, cierra también la sesión de Spotify en el navegador. Puedes revocar el permiso desde las [aplicaciones de tu cuenta](https://www.spotify.com/account/apps/).
+
 ### Probar Multimedia
 
 Desde la raíz del proyecto, ejecuta las pruebas de Python. La prueba táctil adicional requiere Node.js 20 o posterior, el paquete `playwright` y Chrome. Admite `BROWSER_CHANNEL=msedge` y la variable `PYTHON` para indicar otro ejecutable de Python.
 
 ```sh
 python -m unittest discover -s tests -v
-node --test tests/multimedia.test.cjs
+node --test tests/multimedia.test.cjs tests/spotify.test.cjs
 ```
 
-La prueba táctil arranca un servidor de demo en un puerto libre, reproduce WAV silenciosos e intercepta las solicitudes a proveedores externos. La reproducción protegida y el volumen de la Pi requieren una comprobación en el equipo físico.
+Las pruebas táctiles arrancan el servidor de demo en puertos libres e interceptan las solicitudes a proveedores externos. Utilizan WAV silenciosos y simulan la autorización, la renovación de tokens, las listas y el SDK de Spotify. La reproducción protegida y el volumen de la Pi requieren una comprobación en el equipo físico.
 
 ## Conectar la Raspberry Pi y los dispositivos
 

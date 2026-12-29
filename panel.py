@@ -28,6 +28,10 @@ ASSETS = {
     "/panel.js": ("panel.js", "text/javascript"),
     "/multimedia.css": ("multimedia.css", "text/css"),
     "/multimedia.js": ("multimedia.js", "text/javascript"),
+    "/spotify": ("spotify.html", "text/html"),
+    "/spotify/callback": ("spotify.html", "text/html"),
+    "/spotify.js": ("spotify.js", "text/javascript"),
+    "/spotify.css": ("spotify.css", "text/css"),
 }
 LINKS = {"youtube": "https://www.youtube.com/", "spotify": "https://open.spotify.com/"}
 
@@ -524,6 +528,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        if self.path.startswith("/spotify"):
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Frame-Options", "DENY")
         self.end_headers()
         self.wfile.write(data)
 

@@ -9,7 +9,7 @@ const multimedia = (() => {
     ["spotify", {
       hint: "https://open.spotify.com/…", action: "Cargar",
       web: "https://open.spotify.com/",
-      help: "Usa el enlace de una canción, álbum, lista o pódcast. Spotify puede limitar la escucha a un fragmento.",
+      help: "Usa un enlace para escuchar una muestra o conecta tu cuenta Premium para acceder a tus listas.",
     }],
     ["youtube", {
       hint: "https://youtu.be/…", action: "Cargar",
@@ -170,6 +170,7 @@ const multimedia = (() => {
     $("media-help").textContent = source.help;
     $("media-art").hidden = id === "radio";
     $("radio-presets").hidden = id !== "radio";
+    $("spotify-premium").hidden = id !== "spotify";
     $("media-form").hidden = !source.action;
     $("amazon-mode").hidden = id !== "amazon";
     $("media-files").hidden = id !== "local";
@@ -309,6 +310,17 @@ const multimedia = (() => {
     $("media-sources").querySelector('[aria-pressed="true"]').scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   $("open-media").addEventListener("click", () => open());
+  $("spotify-premium").addEventListener("click", event => {
+    if (queue.length && !confirm("Al entrar en Premium se vaciará la cola local. ¿Continuar?")) {
+      event.preventDefault();
+      return;
+    }
+    stopAudio();
+  });
+  if (location.hash === "#spotify") {
+    history.replaceState(null, "", "/");
+    open("spotify");
+  }
   $("media-return").addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => {
     if (embedded === "youtube") unload();

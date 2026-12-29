@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Spotify Premium · Kenoby &amp; Uppic</title>
+  <link rel="stylesheet" href="/spotify.css">
+  <script defer src="/spotify.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1><a href="https://open.spotify.com/" target="_blank" rel="noopener noreferrer">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#1ed760"/><path d="M5 9c4.3-1.6 10-1.4 14 1M6 12.5c4-1.3 8-1 12 1M7 16c3.4-1 6.4-.8 10 .8" fill="none" stroke="#071a16" stroke-width="1.8" stroke-linecap="round"/></svg>
+        Spotify <span>Premium</span>
+      </a></h1>
+      <button id="disconnect" hidden>Desconectar</button>
+      <a class="button" href="/#spotify">Volver al panel</a>
+    </header>
+    <section id="setup">
+      <div>
+        <h2>Conecta tu cuenta</h2>
+        <p>Escucha tus listas aquí o elige <strong>Kenoby &amp; Uppic</strong> desde Spotify Connect.</p>
+        <p>Inicia sesión en Spotify. Al volver al panel se cierra la sesión del reproductor. Tu cuenta seguirá abierta en la web de Spotify.</p>
+      </div>
+      <form id="login">
+        <p>En el <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">Dashboard de Spotify ↗</a>, registra esta dirección en <b>Redirect URIs</b>.</p>
+        <div class="row">
+          <input readonly id="redirect" aria-label="Dirección de redirección">
+          <button type="button" id="copy">Copiar</button>
+        </div>
+        <label for="client">Client ID público de tu app</label>
+        <input id="client" placeholder="Solo Client ID, nunca Client Secret" required maxlength="32" pattern="[a-zA-Z0-9]{32}" autocomplete="off" spellcheck="false">
+        <button class="primary" id="connect" type="submit">Conectar con Spotify</button>
+        <small>El navegador recordará el Client ID. Las listas y los tokens solo se usan durante la sesión. Uso personal.</small>
+      </form>
+    </section>
+    <section id="player" hidden>
+      <div id="now">
+        <a id="track" href="https://open.spotify.com/" target="_blank" rel="noopener noreferrer">
+          <img id="cover" alt="" hidden>
+          <strong id="title">Kenoby &amp; Uppic</strong>
+          <span id="artist">Selecciona música para empezar</span>
+        </a>
+        <div class="row">
+          <button id="previous" aria-label="Anterior" data-control disabled><svg viewBox="0 0 24 24"><path d="M4 5h2v14H4zm15 0v14L7 12z"/></svg></button>
+          <button id="toggle" class="primary" data-control disabled>Reproducir</button>
+          <button id="next" aria-label="Siguiente" data-control disabled><svg viewBox="0 0 24 24"><path d="M18 5h2v14h-2zM5 5v14l12-7z"/></svg></button>
+        </div>
+        <label class="row">Volumen <input id="gain" type="range" min="0" max="100" value="50" disabled></label>
+      </div>
+      <div id="library">
+        <div class="row">
+          <h2>Mis listas</h2>
+          <button id="back" aria-label="Listas anteriores" disabled>‹</button>
+          <button id="more" aria-label="Más listas" disabled>›</button>
+        </div>
+        <div id="lists"></div>
+        <form class="row" id="link-form">
+          <input id="link" type="url" aria-label="Enlace de Spotify" required placeholder="Enlace de canción, lista o álbum">
+          <button type="submit" class="primary" id="play-link" disabled>Escuchar</button>
+        </form>
+      </div>
+    </section>
+    <output role="status" id="status"></output>
+  </main>
+</body>
+</html>

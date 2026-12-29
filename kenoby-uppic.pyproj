@@ -24,6 +24,10 @@
     <Content Include="panel.js" />
     <Content Include="multimedia.js" />
     <Content Include="multimedia.css" />
+    <Content Include="spotify.html" />
+    <Content Include="spotify.js" />
+    <Content Include="spotify.css" />
+    <Content Include="tests\spotify.test.cjs" />
     <Compile Include="tests\test_multimedia.py" />
     <Content Include="tests\multimedia.test.cjs" />
     <Content Include="config.example.json" />

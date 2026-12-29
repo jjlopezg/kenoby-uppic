@@ -83,6 +83,10 @@
 #media-form .media-actions { margin-top: 3px; }
 #media button.media-primary { flex: 1; background: var(--accent); color: #071626; font-weight: 730; }
 #media a { color: #a8d7ff; font-size: 14px; padding: 6px 0; text-underline-offset: 3px; }
+#media #spotify-premium {
+  margin-top: 15px; padding: 12px 16px; border-radius: 24px; text-decoration: none;
+  background: #1ed760; color: #071626; font-weight: 720; text-align: center;
+}
 #media-files, #media-favorites { max-height: min(58dvh, 380px); overflow: auto; }
 #media-queue { display: grid; gap: 5px; overflow: auto; }
 #media button.media-item { flex: 1; justify-content: flex-start; text-align: left; min-width: 0; overflow-wrap: anywhere; }
@@ -111,6 +115,7 @@
   #radio-presets button { min-height: 44px; flex-direction: row; }
   #media-art { width: 48px; height: 48px; grid-row: span 2; box-shadow: none; }
   #media-heading { font-size: 19px; margin: 0; }
+  #media #spotify-premium { grid-column: 1 / -1; margin-top: 6px; }
   #media-playing { flex-wrap: wrap; gap: 5px; }
   #media-audio { order: 1; width: 100%; }
 }
