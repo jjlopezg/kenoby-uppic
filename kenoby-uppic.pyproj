@@ -19,6 +19,8 @@
     <Compile Include="integrations\miot.py" />
     <Compile Include="integrations\tapo.py" />
     <Compile Include="integrations\matter.py" />
+    <Compile Include="tests\test_panel.py" />
+    <Content Include="tests\panel.test.cjs" />
     <Content Include="index.html" />
     <Content Include="panel.css" />
     <Content Include="panel.js" />
@@ -27,6 +29,7 @@
   </ItemGroup>
   <ItemGroup>
     <Folder Include="integrations\" />
+    <Folder Include="tests\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
 </Project>

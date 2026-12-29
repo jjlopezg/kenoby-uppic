@@ -51,6 +51,11 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .sensor-label { color: var(--muted); font-size: clamp(10px, 1.7vw, 13px); }
 .sensor-value { font-size: clamp(13px, 2.2vw, 18px); font-weight: 720; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .space-bar { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.demo-badge {
+  flex: none; padding: 5px 9px; border-radius: 7px;
+  color: var(--gold); background: #352916; border: 1px solid #795c2d;
+  font-size: 12px; font-weight: 700;
+}
 .space-tabs { display: flex; align-items: center; gap: 7px; overflow-x: auto; flex: 1; scrollbar-width: none; padding: 3px; }
 .space-tabs::-webkit-scrollbar { display: none; }
 .space-tabs button, .space-add { display: flex; justify-content: center; align-items: center; gap: 7px; min-height: 42px; border-radius: 9px; background: #152235; font-weight: 650; }

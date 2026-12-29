@@ -276,7 +276,7 @@ async function changePower(card) {
   renderCards();
   try {
     const result = await request("/api/power", { id: card.id, on: !card.on });
-    catalog.set(card.id, { ...card, on: result.on, status: "" });
+    catalog.set(card.id, { ...catalog.get(card.id), on: result.on, status: "" });
   } catch (error) {
     notify(error.message);
   } finally {
@@ -288,13 +288,17 @@ async function changePower(card) {
 async function refresh() {
   if (refreshing) return;
   refreshing = true;
-  refreshNetwork();
-  // A poll started during a switch command must not overwrite that update.
+  let retryPending = false;
+  // The card object changes even when a command starts and finishes within a poll.
+  const before = new Map(catalog);
   const inFlight = new Set(pending);
   try {
     const result = await request("/api/panel");
+    retryPending = result.pending === true;
+    $("demo-badge").hidden = $("settings-demo").hidden = !result.demo;
     for (const device of result.devices) {
-      if (!inFlight.has(device.id) && !pending.has(device.id)) catalog.set(device.id, device);
+      if (!inFlight.has(device.id) && !pending.has(device.id) &&
+          before.get(device.id) === catalog.get(device.id)) catalog.set(device.id, device);
     }
     for (const camera of result.cameras) catalog.set(`camera:${camera.id}`, { ...camera, kind: "camera" });
     registerCameras();
@@ -319,7 +323,7 @@ async function refresh() {
     notify(error.message);
   } finally {
     refreshing = false;
-    setTimeout(refresh, 8000);
+    setTimeout(refresh, retryPending ? 1000 : 8000);
   }
 }
 
@@ -427,6 +431,7 @@ async function refreshNetwork() {
     return indicator.title;
   });
   $("network-indicators").setAttribute("aria-label", `${descriptions.join(". ")}. Abrir ajustes de red.`);
+  setTimeout(refreshNetwork, 8000);
 }
 
 let integrationState = { plugins: [], connections: [], demo: false };
@@ -1047,4 +1052,5 @@ function updateClock() {
 updateClock();
 renderShortcuts();
 setInterval(updateClock, 1000);
+refreshNetwork();
 refresh();
