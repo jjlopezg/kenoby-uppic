@@ -6,10 +6,24 @@ const small = matchMedia("(max-width: 600px)");
 const catalog = new Map();
 const pending = new Set();
 const cameraFields = ["camera-name", "camera-model", "camera-url"].map($);
+const shortcutTargets = {
+  ictest: ["ICTest", "lab"],
+  youtube: ["YouTube", "video"],
+  browser: ["Chrome", "browser"],
+  spotify: ["Spotify", "spotify"],
+  web: ["Dirección web", "browser"],
+};
 let saved;
 try { saved = JSON.parse(localStorage.getItem(storageKey)); } catch {}
 let spaces = saved?.spaces;
 let cameras = saved?.cameras ?? [];
+const defaultShortcuts = ["ictest", "youtube", "browser"].map(app => ({
+  id: app, label: shortcutTargets[app][0], app, inDock: true,
+}));
+const savedShortcuts = saved?.shortcuts ?? [];
+let shortcuts = saved?.dockCustomized ? savedShortcuts : [...defaultShortcuts, ...savedShortcuts];
+let headerSensors = Array.isArray(saved?.headerSensors) ? saved.headerSensors : null;
+let sensorSources = new Map();
 let current = saved?.current;
 let page = 0;
 let toastTimer;
@@ -60,7 +74,9 @@ async function request(path, data) {
 
 function persist() {
   try {
-    localStorage.setItem(storageKey, JSON.stringify({ spaces, current, cameras }));
+    localStorage.setItem(storageKey, JSON.stringify({
+      spaces, current, cameras, shortcuts, dockCustomized: true, headerSensors,
+    }));
   } catch {
     notify("El navegador no pudo guardar los ajustes.");
   }
@@ -88,17 +104,75 @@ function renderSpaces() {
   $("spaces").querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
-function renderSensors(sensors) {
+function visibleSensors() {
+  return headerSensors ?? [...sensorSources]
+    .filter(([, sensor]) => sensor.show_in_header !== false)
+    .map(([source]) => ({ id: source, source, label: "", icon: "" }));
+}
+
+function renderSensors() {
   const number = new Intl.NumberFormat("es", { maximumFractionDigits: 1 });
-  $("sensors").replaceChildren(...sensors.map(sensor => {
+  $("sensors").replaceChildren(...visibleSensors().map(entry => {
+    const sensor = sensorSources.get(entry.source);
     const sensorBox = node("div", "sensor");
     const reading = node("div");
-    reading.append(node("div", "sensor-label", sensor.label), node("div", "sensor-value",
-      sensor.value == null ? "—" : `${number.format(sensor.value)} ${sensor.unit}`));
-    sensorBox.append(icon(sensor.icon), reading);
+    reading.append(node("div", "sensor-label", entry.label || sensor?.label || "Sensor no disponible"),
+      node("div", "sensor-value",
+        sensor?.value == null ? "—" : `${number.format(sensor.value)} ${sensor.unit}`));
+    sensorBox.append(icon(entry.icon || sensor?.icon || "device"), reading);
     return sensorBox;
   }));
+  $("sensors").hidden = !$("sensors").children.length;
 }
+
+function renderSensorSettings(id = "") {
+  const entries = visibleSensors();
+  const entry = entries.find(item => item.id === id);
+  const select = $("header-sensor-select");
+  select.replaceChildren(new Option("Añadir una lectura", ""), ...entries.map(item =>
+    new Option(item.label || sensorSources.get(item.source)?.label || "Sensor no disponible", item.id)));
+  select.value = entry?.id ?? "";
+  const source = $("header-sensor-source");
+  source.replaceChildren(new Option("Selecciona un sensor", ""), ...[...sensorSources].map(([key, sensor]) =>
+    new Option(`${sensor.label} · ${sensor.unit}`, key)));
+  source.value = entry?.source ?? "";
+  $("header-sensor-name").value = entry?.label ?? "";
+  $("header-sensor-name").placeholder = sensorSources.get(source.value)?.label ?? "";
+  $("header-sensor-icon").value = entry?.icon ?? "";
+  $("delete-header-sensor").disabled = !entry;
+  $("save-header-sensor").disabled = !sensorSources.size;
+  $("header-sensor-message").textContent = sensorSources.size ? "" : "No hay sensores disponibles.";
+}
+
+$("header-sensor-select").addEventListener("change", event => renderSensorSettings(event.target.value));
+$("header-sensor-source").addEventListener("change", event => {
+  $("header-sensor-name").placeholder = sensorSources.get(event.target.value)?.label ?? "";
+});
+$("sensor-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const source = $("header-sensor-source").value;
+  if (!sensorSources.has(source)) return;
+  const id = $("header-sensor-select").value;
+  const entry = {
+    id: id || crypto.randomUUID(), source, label: $("header-sensor-name").value.trim(),
+    icon: $("header-sensor-icon").value,
+  };
+  const entries = visibleSensors();
+  headerSensors = id ? entries.map(item => item.id === id ? entry : item) : [...entries, entry];
+  persist();
+  renderSensors();
+  renderSensorSettings(entry.id);
+  $("header-sensor-message").textContent = "Lectura guardada.";
+});
+$("delete-header-sensor").addEventListener("click", () => {
+  const id = $("header-sensor-select").value;
+  if (!id) return;
+  headerSensors = visibleSensors().filter(item => item.id !== id);
+  persist();
+  renderSensors();
+  renderSensorSettings();
+  $("header-sensor-message").textContent = "Lectura retirada de la cabecera.";
+});
 
 function viewerURL(raw) {
   try {
@@ -214,6 +288,7 @@ async function changePower(card) {
 async function refresh() {
   if (refreshing) return;
   refreshing = true;
+  refreshNetwork();
   // A poll started during a switch command must not overwrite that update.
   const inFlight = new Set(pending);
   try {
@@ -233,7 +308,11 @@ async function refresh() {
     }
     if (!activeSpace()) current = spaces[0].id;
     $("manage-spaces").disabled = false;
-    renderSensors(result.sensors);
+    const hadSources = sensorSources.size > 0;
+    sensorSources = new Map(result.sensors.map((sensor, index) =>
+      [sensor.id || `sensor:${sensor.label}:${index}`, sensor]));
+    renderSensors();
+    if (!hadSources && !$("sensor-settings").hidden) renderSensorSettings();
     if (!$("spaces").children.length) renderSpaces();
     renderCards();
   } catch (error) {
@@ -267,14 +346,518 @@ function renderSettings() {
   }));
 }
 
-function openSettings() {
-  if (!activeSpace()) return notify("El panel aún está cargando.");
+const settingsButtons = [...$("settings-menu").querySelectorAll("button")];
+
+function showSettingsSection(id) {
+  if ((id === "space-settings" || id === "camera-section") && !activeSpace()) return;
+  for (const tab of settingsButtons) {
+    const active = tab.dataset.section === id;
+    $(tab.dataset.section).hidden = !active;
+    tab.setAttribute("aria-pressed", String(active));
+  }
+  if (id === "wifi-settings") refreshWifi();
+  if (id === "device-settings") refreshDevices();
+  if (id === "integration-settings") refreshIntegrations();
+  if (id === "sensor-settings") renderSensorSettings();
+  if (id === "system-settings") refreshSystemInfo();
+}
+
+for (const tab of settingsButtons) {
+  tab.addEventListener("click", () => showSettingsSection(tab.dataset.section));
+}
+
+function openSettings(section) {
   setHomeMenu(false);
   $("settings-message").textContent = "";
-  renderSettings();
+  if (activeSpace()) renderSettings();
   renderCameraSettings();
+  renderShortcutSettings();
+  showSettingsSection(section ?? "wifi-settings");
   $("settings").showModal();
 }
+
+function renderShortcuts() {
+  function shortcutButton({ label, app, url }) {
+    const shortcut = button(label, () => {
+      setHomeMenu(false);
+      if (app === "web") {
+        const address = viewerURL(url);
+        if (address) window.open(address, "_blank", "noopener,noreferrer");
+      } else {
+        launch(app);
+      }
+    });
+    shortcut.prepend(icon(shortcutTargets[app][1]));
+    return shortcut;
+  }
+  $("home-shortcuts").replaceChildren(...shortcuts.map(shortcutButton));
+  $("dock-shortcuts").replaceChildren(...shortcuts.filter(item => item.inDock).map(shortcutButton));
+}
+
+function updateShortcutDestination() {
+  const isWeb = $("shortcut-app").value === "web";
+  $("shortcut-web").hidden = !isWeb;
+  $("shortcut-url").required = isWeb;
+  $("shortcut-url").disabled = !isWeb;
+}
+
+function renderShortcutSettings(id = "") {
+  const shortcut = shortcuts.find(item => item.id === id);
+  $("shortcut-select").replaceChildren(new Option("Nuevo acceso rápido", ""),
+    ...shortcuts.map(item => new Option(item.label, item.id)));
+  $("shortcut-select").value = id;
+  $("shortcut-name").value = shortcut?.label ?? "";
+  $("shortcut-app").value = shortcut?.app ?? "ictest";
+  $("shortcut-url").value = shortcut?.url ?? "";
+  $("shortcut-in-dock").checked = Boolean(shortcut?.inDock);
+  $("delete-shortcut").disabled = !shortcut;
+  $("shortcut-message").textContent = "";
+  updateShortcutDestination();
+}
+
+async function refreshNetwork() {
+  let status = {};
+  try { status = await request("/api/network"); } catch {}
+  const descriptions = [["wifi", "Wi-Fi"], ["ethernet", "Ethernet"]].map(([key, label]) => {
+    const indicator = $(`network-${key}`);
+    const connected = status[key];
+    indicator.dataset.state = connected === true ? "on" : connected === false ? "off" : "unknown";
+    indicator.title = `${label}: ${connected === true ? "conectada" :
+      connected === false ? "desconectada" : "estado desconocido"}`;
+    return indicator.title;
+  });
+  $("network-indicators").setAttribute("aria-label", `${descriptions.join(". ")}. Abrir ajustes de red.`);
+}
+
+let integrationState = { plugins: [], connections: [], demo: false };
+
+function appendIntegrationField(form, field, prefix, value = "") {
+  const caption = node("label", "", field.label);
+  const control = node(field.options ? "select" : "input");
+  control.id = prefix + "-" + field.id;
+  control.name = field.id;
+  caption.htmlFor = control.id;
+  control.required = true;
+  if (field.options) {
+    control.replaceChildren(...field.options.map(([key, text]) => new Option(text, key)));
+  } else {
+    control.type = field.type ?? "text";
+    control.placeholder = field.placeholder ?? "";
+    if (field.maxLength) control.maxLength = field.maxLength;
+    if (field.type === "number") {
+      control.min = 1;
+      control.max = 65535;
+    }
+    if (field.type === "password") {
+      control.autocomplete = "new-password";
+      if (field.length) control.minLength = control.maxLength = field.length;
+    }
+  }
+  if (value !== "") control.value = value;
+  const wrapper = node("div", "integration-field");
+  wrapper.append(caption, control);
+  form.append(wrapper);
+  return { wrapper, control };
+}
+
+function showDeviceStep(step) {
+  $("device-overview").hidden = step !== "overview";
+  $("device-find").hidden = step !== "find";
+  $("device-connect").hidden = step !== "connect";
+  if (step !== "connect") $("device-connect").replaceChildren();
+  $("device-message").textContent = "";
+}
+
+async function testSavedDevice(device, control) {
+  control.disabled = true;
+  try {
+    const { on, demo } = await request("/api/integrations/test?id=" + encodeURIComponent(device.id));
+    $("device-message").textContent = device.label + ": " + (on ? "encendido" : "apagado") +
+      (demo ? " (simulación)." : ".");
+  } catch (error) {
+    $("device-message").textContent = error.message;
+  } finally {
+    control.disabled = false;
+  }
+}
+
+function connectDevice(plugin, device = {}, editing = false) {
+  const { demo, connections } = integrationState;
+  showDeviceStep("connect");
+  const section = $("device-connect");
+  const heading = node("h2", "", (editing ? "Editar " : "Conectar con ") + plugin.label);
+  const form = node("form", "camera-settings");
+  const name = appendIntegrationField(form, { id: "label", label: "Nombre del dispositivo", maxLength: 45 },
+    "connect", device.label ?? "").control;
+  if (plugin.help) section.append(heading, node("p", "", plugin.help));
+  else section.append(heading);
+  const profiles = connections.filter(item => item.driver === plugin.id);
+  let profile;
+  const controls = new Map();
+  if (plugin.connectionFields) {
+    const options = [["", editing ? "Credencial del dispositivo" : "Configurar en este dispositivo"],
+      ...profiles.map(item => [item.id, item.label])];
+    profile = appendIntegrationField(form, { id: "connection_id", label: "Conexión", options },
+      "connect", device.connection_id ?? "").control;
+    profile.required = false;
+    if (plugin.browse && !editing && profiles.length) profile.value = profiles[0].id;
+  }
+  const advanced = node("details");
+  advanced.append(node("summary", "", "Configuración avanzada"));
+  const advancedFields = node("div", "camera-settings");
+  advanced.append(advancedFields);
+  for (const field of plugin.fields.filter(field => !demo || field.options || field.demo)) {
+    const target = plugin.id === "miot" && ["siid", "piid"].includes(field.id) ? advancedFields : form;
+    const secret = field.secret || field.type === "password";
+    const value = secret ? "" : device[field.id] ?? "";
+    const input = appendIntegrationField(target, field, "connect", value);
+    controls.set(field.id, { ...input, secret });
+    if (target === advancedFields) input.control.addEventListener("invalid", () => { advanced.open = true; });
+  }
+  if (advancedFields.children.length) form.append(advanced);
+  if (demo && plugin.discovery) {
+    const host = node("input");
+    host.type = "hidden";
+    host.name = "host";
+    host.value = device.host ?? "";
+    form.append(host);
+  }
+  let placement;
+  if (!editing && spaces?.length) {
+    placement = appendIntegrationField(form, {
+      id: "placement", label: "Espacio",
+      options: [["", "Elegir después"], ...spaces.map(item => [item.id, item.label])],
+    }, "connect", current ?? "").control;
+    placement.required = false;
+  }
+  const result = node("output");
+  result.setAttribute("aria-live", "polite");
+  const status = text => { result.textContent = text; };
+  const submit = node("button", "", editing ? "Guardar cambios" : "Guardar dispositivo");
+  submit.type = "submit";
+  submit.disabled = !editing;
+  const actions = node("div", "field-row");
+  function payload() {
+    const data = Object.fromEntries(new FormData(form));
+    delete data.placement;
+    return { ...data, plugin: plugin.id, ...(editing ? { id: device.id } : {}) };
+  }
+  function updateConnection() {
+    const selected = profiles.find(item => item.id === profile?.value);
+    for (const [key, { wrapper, control, secret }] of controls) {
+      const covered = Boolean(selected && (secret || (key === "host" && selected.host)));
+      wrapper.hidden = covered;
+      control.disabled = covered;
+      control.required = !covered && (!secret || !editing);
+    }
+  }
+  updateConnection();
+  profile?.addEventListener("change", updateConnection);
+  let version = 0;
+  let tested = null;
+  function changed() {
+    version++;
+    tested = null;
+    submit.disabled = !editing;
+    status("");
+  }
+  form.addEventListener("input", changed);
+  const test = button("Probar conexión", async () => {
+    if (!form.reportValidity()) return;
+    const snapshot = payload();
+    const attempt = version;
+    test.disabled = true;
+    status("Consultando el estado del dispositivo…");
+    try {
+      const response = await request("/api/devices/preview", snapshot);
+      if (version !== attempt) return;
+      tested = JSON.stringify(snapshot);
+      submit.disabled = false;
+      status("Conexión verificada. Estado: " + (response.on ? "encendido" : "apagado") +
+        (response.demo ? " (simulación)." : "."));
+    } catch (error) {
+      if (version === attempt) status(error.message);
+    } finally {
+      test.disabled = false;
+    }
+  });
+  actions.append(test, submit);
+  if (plugin.identify) {
+    const identify = button("Consultar modelo", async () => {
+      identify.disabled = true;
+      try {
+        const { model } = await request("/api/integrations/identify", payload());
+        status(model ? "Modelo: " + model + "." : "El dispositivo no indicó su modelo.");
+      } catch (error) {
+        status(error.message);
+      } finally {
+        identify.disabled = false;
+      }
+    }, "quiet");
+    actions.append(identify);
+  }
+  if (plugin.browse) {
+    const choices = node("ul", "integration-devices");
+    const browse = button("Buscar en Home Assistant", async () => {
+      browse.disabled = true;
+      choices.replaceChildren();
+      try {
+        const { devices } = await request("/api/integrations/browse", payload());
+        for (const item of devices) {
+          const row = node("li", "field-row");
+          row.append(node("span", "", item.label + " · " + item.id), button("Seleccionar", () => {
+            controls.get("entity").control.value = item.id;
+            name.value = item.label.slice(0, 45);
+            changed();
+            name.focus();
+          }, "quiet"));
+          choices.append(row);
+        }
+        status(devices.length ? "Selecciona la luz o el enchufe Matter." : "No se encontraron luces ni enchufes Matter.");
+      } catch (error) {
+        status(error.message);
+      } finally {
+        browse.disabled = false;
+      }
+    }, "quiet");
+    actions.prepend(browse);
+    form.append(choices);
+  }
+  actions.append(button("Volver", () => showDeviceStep(editing ? "overview" : "find"), "quiet"));
+  if (plugin.id === "tapo" && !editing) {
+    const matter = integrationState.plugins.find(item => item.id === "matter");
+    if (matter) actions.append(button("Usar Matter si es compatible", () =>
+      connectDevice(matter, { label: name.value }), "quiet"));
+  }
+  form.append(actions, result);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const fields = payload();
+    if (!editing && tested !== JSON.stringify(fields)) {
+      status("Prueba la conexión antes de guardar.");
+      return;
+    }
+    submit.disabled = true;
+    try {
+      const saved = await request("/api/integrations", fields);
+      catalog.set(saved.id, saved);
+      const space = spaces?.find(item => item.id === placement?.value);
+      if (space && !space.cards.includes(saved.id)) {
+        space.cards.push(saved.id);
+        persist();
+      }
+      if (activeSpace()) {
+        renderSettings();
+        renderCards();
+      }
+      await refreshDevices();
+      $("device-message").textContent = saved.label + (space ? " se añadió a " + space.label + "." :
+        editing ? ": cambios guardados." : " guardado. Puedes colocarlo desde Espacios y tarjetas.");
+    } catch (error) {
+      status(error.message);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  section.append(form);
+  name.focus();
+}
+
+async function refreshDevices() {
+  showDeviceStep("overview");
+  const list = $("managed-devices");
+  try {
+    integrationState = await request("/api/integrations");
+    const { plugins, unmanaged = [] } = integrationState;
+    const rows = unmanaged.map(device => node("li", "", device.label));
+    for (const plugin of plugins) {
+      for (const device of plugin.devices) {
+        const row = node("li", "field-row");
+        const subtitle = [device.label, plugin.label, device.host].filter(Boolean).join(" · ");
+        const test = button("Probar", () => testSavedDevice(device, test), "quiet");
+        row.append(node("span", "", subtitle), test,
+          button("Editar", () => connectDevice(plugin, device, true), "quiet"));
+        rows.push(row);
+      }
+    }
+    list.replaceChildren(...rows);
+    $("manual-device-plugin").replaceChildren(...plugins.map(plugin => new Option(plugin.label, plugin.id)));
+    $("discover-devices").disabled = !plugins.some(plugin => plugin.discovery);
+  } catch (error) {
+    $("device-message").textContent = error.message;
+  }
+}
+
+function editConnection(plugin, existing) {
+  const container = $("connection-editor");
+  const form = node("form", "camera-settings");
+  const prefix = "integration-connection";
+  const name = appendIntegrationField(form, { id: "label", label: "Nombre de la conexión", maxLength: 45 },
+    prefix, existing?.label ?? "").control;
+  for (const field of integrationState.demo ? [] : plugin.connectionFields) {
+    const secret = field.secret || field.type === "password";
+    const { control } = appendIntegrationField(form, field, prefix, secret ? "" : existing?.[field.id] ?? "");
+    if (existing && secret) {
+      control.required = false;
+      control.placeholder = "Deja vacío para conservarla";
+    }
+    if (existing && field.id === "host") control.readOnly = true;
+  }
+  const save = node("button", "", "Guardar conexión");
+  save.type = "submit";
+  const actions = node("div", "field-row");
+  actions.append(save, button("Cancelar", () => {
+    container.replaceChildren();
+    container.hidden = true;
+  }, "quiet"));
+  form.append(actions);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    save.disabled = true;
+    try {
+      const info = await request("/api/connections", {
+        ...Object.fromEntries(new FormData(form)), plugin: plugin.id, ...(existing ? { id: existing.id } : {}),
+      });
+      await refreshIntegrations();
+      $("integration-message").textContent = info.label + ": conexión guardada.";
+    } catch (error) {
+      $("integration-message").textContent = error.message;
+    } finally {
+      save.disabled = false;
+    }
+  });
+  container.replaceChildren(node("h2", "", plugin.label), form);
+  container.hidden = false;
+  name.focus();
+}
+
+async function refreshIntegrations() {
+  $("connection-editor").hidden = true;
+  $("connection-editor").replaceChildren();
+  $("integration-message").textContent = "";
+  try {
+    integrationState = await request("/api/integrations");
+    const plugins = integrationState.plugins.filter(plugin => plugin.connectionFields);
+    $("connection-plugin").replaceChildren(...plugins.map(plugin => new Option(plugin.label, plugin.id)));
+    $("saved-connections").replaceChildren(...integrationState.connections.map(connection => {
+      const plugin = plugins.find(item => item.id === connection.driver);
+      const row = node("li", "field-row");
+      row.append(node("span", "", [connection.label, plugin?.label, connection.host].filter(Boolean).join(" · ")));
+      if (plugin) row.append(button("Editar conexión", () => editConnection(plugin, connection), "quiet"));
+      return row;
+    }));
+  } catch (error) {
+    $("integration-message").textContent = error.message;
+  }
+}
+
+$("add-connection").addEventListener("click", () => {
+  const plugin = integrationState.plugins.find(item => item.id === $("connection-plugin").value);
+  if (plugin) editConnection(plugin);
+});
+$("add-device").addEventListener("click", () => {
+  showDeviceStep("find");
+  $("device-find-title").focus();
+});
+$("cancel-device-find").addEventListener("click", () => showDeviceStep("overview"));
+$("connect-manual-device").addEventListener("click", () => {
+  const plugin = integrationState.plugins.find(item => item.id === $("manual-device-plugin").value);
+  if (plugin) connectDevice(plugin);
+});
+$("settings").addEventListener("close", () => {
+  showDeviceStep("overview");
+  $("connection-editor").replaceChildren();
+  $("connection-editor").hidden = true;
+});
+$("discover-devices").addEventListener("click", async () => {
+  const search = $("discover-devices");
+  const list = $("discovered-devices");
+  const status = $("discovery-status");
+  search.disabled = true;
+  list.replaceChildren();
+  list.hidden = true;
+  status.textContent = "Buscando dispositivos en la red…";
+  try {
+    const { devices, unavailable } = await request("/api/integrations/discover", {});
+    for (const device of devices) {
+      const plugin = integrationState.plugins.find(item => item.id === device.plugin);
+      if (!plugin) continue;
+      const row = node("li", "field-row");
+      row.append(node("span", "", [device.label, device.pluginLabel, device.model, device.host].filter(Boolean).join(" · ")),
+        button("Conectar", () => connectDevice(plugin, device), "quiet"));
+      list.append(row);
+    }
+    list.hidden = !list.children.length;
+    status.textContent = list.hidden ? "No se encontraron dispositivos compatibles nuevos." :
+      "Selecciona un dispositivo para continuar.";
+    if (unavailable.length) status.textContent += " Búsqueda no disponible: " + unavailable.join(", ") + ".";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    search.disabled = false;
+  }
+});
+
+async function refreshSystemInfo() {
+  const refresh = $("refresh-system");
+  refresh.disabled = true;
+  $("system-message").textContent = "";
+  try {
+    const info = await request("/api/system");
+    const format = new Intl.NumberFormat("es", { maximumFractionDigits: 1 });
+    const size = value => value == null ? "—" : `${format.format(value / 1024 ** 3)} GiB`;
+    const uptime = info.uptime_seconds;
+    const elapsed = uptime == null ? null :
+      `${Math.floor(uptime / 86400)} d ${Math.floor(uptime / 3600) % 24} h ${Math.floor(uptime / 60) % 60} min`;
+    const readings = [
+      ["Modelo", info.model], ["Nombre del equipo", info.hostname], ["Sistema", info.os],
+      ["Arquitectura", info.architecture],
+      ["Temperatura CPU", info.cpu_temperature == null ? null : `${format.format(info.cpu_temperature)} °C`],
+      ["Tiempo encendida", elapsed], ["RAM disponible", `${size(info.memory_available)} de ${size(info.memory_total)}`],
+      ["Almacenamiento libre", `${size(info.disk_free)} de ${size(info.disk_total)}`],
+    ];
+    $("system-info").replaceChildren(...readings.flatMap(([label, value]) =>
+      [node("dt", "", label), node("dd", "", value ?? "—")]));
+    $("system-message").textContent = info.demo ? "Datos simulados." : "";
+  } catch (error) {
+    $("system-message").textContent = error.message;
+  } finally {
+    refresh.disabled = false;
+  }
+}
+$("refresh-system").addEventListener("click", refreshSystemInfo);
+
+$("shortcut-app").replaceChildren(...Object.entries(shortcutTargets).map(([id, [label]]) =>
+  new Option(label, id)));
+$("shortcut-app").addEventListener("change", updateShortcutDestination);
+$("shortcut-select").addEventListener("change", event => renderShortcutSettings(event.target.value));
+$("shortcut-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const label = $("shortcut-name").value.trim();
+  const app = $("shortcut-app").value;
+  const url = app === "web" ? viewerURL($("shortcut-url").value.trim()) : "";
+  if (!label || (app === "web" && !url)) {
+    $("shortcut-message").textContent = "Indica un nombre y, para un enlace, una URL HTTP o HTTPS sin credenciales.";
+    return;
+  }
+  const selected = $("shortcut-select").value;
+  const shortcut = { id: selected || crypto.randomUUID(), label, app, url, inDock: $("shortcut-in-dock").checked };
+  shortcuts = selected ? shortcuts.map(item => item.id === selected ? shortcut : item) :
+    [...shortcuts, shortcut];
+  persist();
+  renderShortcuts();
+  renderShortcutSettings(shortcut.id);
+  $("shortcut-message").textContent = "Acceso guardado.";
+});
+$("delete-shortcut").addEventListener("click", () => {
+  const shortcut = shortcuts.find(item => item.id === $("shortcut-select").value);
+  if (!shortcut || !confirm(`¿Eliminar «${shortcut.label}» de Inicio?`)) return;
+  shortcuts = shortcuts.filter(item => item.id !== shortcut.id);
+  persist();
+  renderShortcuts();
+  renderShortcutSettings();
+  $("shortcut-message").textContent = "Acceso eliminado.";
+});
 
 function spaceName(input, skip) {
   const label = $(input).value.trim();
@@ -385,9 +968,6 @@ async function refreshWifi(scan = false) {
     $("refresh-wifi").disabled = false;
   }
 }
-$("wifi-settings").addEventListener("toggle", () => {
-  if ($("wifi-settings").open) refreshWifi();
-});
 $("refresh-wifi").addEventListener("click", () => refreshWifi(true));
 $("manage-wifi").addEventListener("click", async () => {
   try {
@@ -408,8 +988,13 @@ async function launch(app) {
 }
 
 $("home-menu").addEventListener("click", () => setHomeMenu($("home-actions").hidden));
-$("manage-spaces").addEventListener("click", openSettings);
-$("open-settings").addEventListener("click", openSettings);
+$("manage-spaces").addEventListener("click", () => openSettings("space-settings"));
+$("open-settings").addEventListener("click", () => openSettings());
+$("network-indicators").addEventListener("click", () => openSettings("wifi-settings"));
+$("add-shortcut").addEventListener("click", () => {
+  openSettings("shortcut-settings");
+  $("shortcut-name").focus();
+});
 $("open-shutdown").addEventListener("click", () => {
   setHomeMenu(false);
   $("shutdown-message").textContent = "";
@@ -428,7 +1013,6 @@ $("confirm-shutdown").addEventListener("click", async () => {
     submit.disabled = false;
   }
 });
-document.querySelectorAll("[data-app]").forEach(el => el.addEventListener("click", () => launch(el.dataset.app)));
 document.querySelectorAll("[data-icon]").forEach(el => el.prepend(icon(el.dataset.icon)));
 $("manage-spaces").append(icon("plus"));
 $("manage-spaces").disabled = true;
@@ -461,5 +1045,6 @@ function updateClock() {
   });
 }
 updateClock();
+renderShortcuts();
 setInterval(updateClock, 1000);
 refresh();

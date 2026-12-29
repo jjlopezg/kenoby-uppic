@@ -7,13 +7,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 from threading import Lock
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 import webbrowser
+
+from integrations import DRIVERS, miot
 
 
 ROOT = Path(__file__).resolve().parent
@@ -25,27 +30,36 @@ ASSETS = {
 LINKS = {"youtube": "https://www.youtube.com/", "spotify": "https://open.spotify.com/"}
 
 
-def miot_request(config, on=None):
-    from miio.miot_device import MiotDevice
+def optional_text(path):
+    try:
+        return Path(path).read_text(encoding="utf-8").strip("\x00\n ")
+    except (OSError, UnicodeError):
+        return ""
 
-    client = MiotDevice(config["host"], os.environ[config["token_env"]], timeout=2)
-    siid, piid = config["siid"], config["piid"]
-    response = (client.get_property_by(siid, piid) if on is None
-                else client.set_property_by(siid, piid, on))
-    result = response[0]
-    if result["code"] != 0:
-        raise ValueError(f"MIoT respondió con código {result['code']}")
-    return result["value"] if on is None else on
+
+def secret_field(field):
+    return field.get("secret") or field.get("type") == "password"
 
 
 class Panel:
-    def __init__(self, config, config_dir, demo, allow_shutdown=False):
+    def __init__(self, config, config_dir, demo, allow_shutdown=False, config_path=None):
         self.config = config
         self.config_dir = config_dir
         self.demo = demo
         self.allow_shutdown = allow_shutdown
+        self.config_path = config_path
+        self.config_lock = Lock()
+        self.connection_lock = Lock()
+        self.discovery_lock = Lock()
         self.devices = {device["id"]: device for device in config["devices"]}
-        self.sensors = config["sensors"]
+        self.connections = {item["id"]: item for item in config.get("integration_connections", [])}
+        self.demo_file = config_dir / ".demo-integrations.json" if demo and config_path else None
+        if self.demo_file and self.demo_file.is_file():
+            saved = json.loads(self.demo_file.read_text(encoding="utf-8"))
+            self.devices.update((item["id"], item) for item in saved.get("devices", []))
+            self.connections.update((item["id"], item) for item in saved.get("integration_connections", []))
+        self.sensors = [sensor for sensor in config["sensors"]
+                        if demo or not sensor.get("demo_only")]
         self.demo_power = {key: bool(device.get("demo_on"))
                            for key, device in self.devices.items()}
         self.device_locks = {key: Lock() for key in self.devices}
@@ -58,17 +72,23 @@ class Panel:
                 if on is not None:
                     self.demo_power[key] = on
                 return self.demo_power[key]
-            if device.get("driver") == "yeelight":
-                from yeelight import Bulb
+            integration = DRIVERS.get(device.get("driver"))
+            if integration:
+                if callable(getattr(integration, "credentials", None)):
+                    return integration.power(device, on, self.device_credentials(device))
+                return integration.power(device, on)
+            return None
 
-                bulb = Bulb(device["host"], effect="sudden")
-                try:
-                    if on is not None:
-                        (bulb.turn_on if on else bulb.turn_off)()
-                    return bulb.get_properties(["power"])["power"] == "on"
-                finally:
-                    bulb.close()
-            return bool(miot_request(device, on)) if device.get("driver") == "miot" else None
+    def device_credentials(self, device):
+        if device.get("connection_id"):
+            with self.connection_lock:
+                return self.device_credentials(self.connections[device["connection_id"]])
+        key = device.get("credential_id")
+        if key is None:
+            return None
+        if not re.fullmatch(r"[a-f0-9]{32}", key):
+            raise ValueError("Referencia de credencial no válida.")
+        return json.loads((self.config_dir / ".integration-credentials" / key).read_text(encoding="utf-8"))
 
     def describe_device(self, key):
         config = self.devices[key]
@@ -81,14 +101,292 @@ class Panel:
             result.update(on=None, status="Sin conexión")
         return result
 
+    def integrations(self):
+        with self.config_lock:
+            connections = [{key: value for key, value in item.items() if key != "credential_id"}
+                           for item in self.connections.values()]
+            unmanaged = [{"id": item["id"], "label": item["label"]}
+                         for item in self.devices.values() if item.get("driver") not in DRIVERS]
+            return {"demo": self.demo, "connections": connections, "unmanaged": unmanaged, "plugins": [
+                {"id": plugin.ID, "label": plugin.LABEL, "fields": plugin.FIELDS,
+                 "connectionFields": getattr(plugin, "CONNECTION_FIELDS", None),
+                 "help": getattr(plugin, "HELP", ""),
+                 "browse": callable(getattr(plugin, "browse", None)),
+                 "identify": callable(getattr(plugin, "identify", None)),
+                 "discovery": callable(getattr(plugin, "discover", None)), "devices": [
+                    {"id": key, "label": device["label"], "connection_id": device.get("connection_id"),
+                     **{field["id"]: device.get(field["id"]) for field in plugin.FIELDS
+                        if not secret_field(field)}}
+                    for key, device in self.devices.items() if device.get("driver") == plugin.ID
+                ]}
+                for plugin in DRIVERS.values()
+            ]}
+
+    def save_demo(self, section, item):
+        if not self.demo_file:
+            return
+        saved = (json.loads(self.demo_file.read_text(encoding="utf-8"))
+                 if self.demo_file.is_file() else {})
+        self.write_item(saved, self.demo_file, section, item)
+
+    def connection_for(self, data, plugin):
+        key = data.get("connection_id")
+        if not key:
+            return None
+        with self.connection_lock:
+            connection = self.connections.get(key) if isinstance(key, str) else None
+            if connection is None or connection["driver"] != plugin.ID:
+                raise ValueError("Selecciona una conexión compatible.")
+            if self.demo:
+                return {**connection, "secrets": {}}
+            return {**connection, "secrets": self.device_credentials(connection)}
+
+    def connection_data(self, data, plugin):
+        connection = self.connection_for(data, plugin)
+        if connection is None:
+            return data
+        return {**data, **({"host": connection["host"]} if "host" in connection else {}),
+                **connection["secrets"]}
+
+    def save_connection(self, data):
+        plugin_id, label = data.get("plugin"), data.get("label")
+        plugin = DRIVERS.get(plugin_id) if isinstance(plugin_id, str) else None
+        if not getattr(plugin, "CONNECTION_FIELDS", None):
+            raise ValueError("Selecciona una integración que admita conexiones reutilizables.")
+        if not isinstance(label, str) or not 1 <= len(label.strip()) <= 45:
+            raise ValueError("Introduce un nombre de hasta 45 caracteres.")
+        key = data.get("id") or uuid4().hex
+        if not isinstance(key, str):
+            raise ValueError("Conexión no válida.")
+        configure = getattr(plugin, "connection_config", None)
+        properties = configure(data, self.demo) if configure else {}
+        with self.config_lock, self.connection_lock:
+            existing = self.connections.get(key)
+            if data.get("id") and (existing is None or existing["driver"] != plugin_id):
+                raise ValueError("La conexión ya no está disponible.")
+            if existing and existing.get("host") != properties.get("host"):
+                raise ValueError("Para cambiar de controlador, crea otra conexión.")
+            item = {**(existing or {}), "id": key, "driver": plugin_id, "label": label.strip(), **properties}
+            if self.demo:
+                self.save_demo("integration_connections", item)
+            else:
+                config = json.loads(self.config_path.read_text(encoding="utf-8-sig"))
+                changed = any(data.get(field["id"]) for field in plugin.CONNECTION_FIELDS if secret_field(field))
+                secrets = plugin.credentials(data) if changed or not existing else None
+                self.write_item(config, self.config_path, "integration_connections", item, secrets)
+            self.connections[key] = item
+        return {key: value for key, value in item.items() if key != "credential_id"}
+
+    def preview_device(self, data):
+        plugin_id = data.get("plugin")
+        plugin = DRIVERS.get(plugin_id) if isinstance(plugin_id, str) else None
+        if plugin is None:
+            raise ValueError("Selecciona una integración instalada.")
+        connection = self.connection_for(data, plugin)
+        settings = {**data, **({"host": connection["host"]} if connection and "host" in connection else {})}
+        device = plugin.device_config(settings, self.demo)
+        key = data.get("id")
+        existing = self.devices.get(key, {}) if isinstance(key, str) else {}
+        if existing and existing.get("driver") != plugin_id:
+            raise ValueError("El dispositivo pertenece a otra integración.")
+        if self.demo:
+            return {"on": self.demo_power.get(key, False) if isinstance(key, str) else False, "demo": True}
+        parser = getattr(plugin, "credentials", None)
+        if not callable(parser):
+            on = plugin.power(device)
+        else:
+            changed = any(data.get(field["id"]) for field in plugin.FIELDS if secret_field(field))
+            if connection:
+                secrets = connection["secrets"]
+            elif changed or not existing or existing.get("host") != device.get("host"):
+                secrets = parser(data)
+            else:
+                secrets = self.device_credentials(existing)
+                device = {**existing, **device}
+            validate = getattr(plugin, "validate_device", None)
+            if callable(validate):
+                validate(device, secrets)
+            on = plugin.power(device, secrets=secrets)
+        return {"on": on, "demo": False}
+
+    def discover_integrations(self):
+        if not self.discovery_lock.acquire(blocking=False):
+            raise BlockingIOError("Ya hay una búsqueda de dispositivos en curso.")
+        try:
+            with self.config_lock:
+                configured = {(item.get("driver"), item.get("host"))
+                              for item in self.devices.values()}
+            found, unavailable = [], []
+            for plugin in DRIVERS.values():
+                discover = getattr(plugin, "discover", None)
+                if not callable(discover):
+                    continue
+                try:
+                    for device in discover(self.demo):
+                        if (plugin.ID, device["host"]) not in configured:
+                            found.append({**device, "plugin": plugin.ID, "pluginLabel": plugin.LABEL})
+                except OSError:
+                    unavailable.append(plugin.LABEL)
+            return {"devices": found, "unavailable": unavailable}
+        finally:
+            self.discovery_lock.release()
+
+    def add_integration_device(self, data):
+        plugin_id, label = data.get("plugin"), data.get("label")
+        if not isinstance(plugin_id, str) or plugin_id not in DRIVERS:
+            raise ValueError("Selecciona una integración instalada.")
+        if not isinstance(label, str) or not 1 <= len(label.strip()) <= 45:
+            raise ValueError("Introduce un nombre de hasta 45 caracteres.")
+        plugin = DRIVERS[plugin_id]
+        connection = self.connection_for(data, plugin)
+        settings = {**data, **({"host": connection["host"]} if connection and "host" in connection else {})}
+        existing_id = data.get("id")
+        if existing_id is not None and not isinstance(existing_id, str):
+            raise ValueError("Dispositivo no válido.")
+        key = existing_id or f"{plugin_id}-{uuid4().hex}"
+        device = {"id": key, "label": label.strip(),
+                  "kind": plugin.KIND, "driver": plugin_id, **plugin.device_config(settings, self.demo)}
+        if "connection_id" in data:
+            device["connection_id"] = connection["id"] if connection else None
+        identity = getattr(plugin, "identity", lambda item: item.get("host"))
+        fingerprint = identity(device)
+        with self.config_lock:
+            existing = self.devices.get(key)
+            if existing_id and (existing is None or existing.get("driver") != plugin_id):
+                raise ValueError("El dispositivo ya no está disponible.")
+            if fingerprint and any(
+                item["id"] != key and item.get("driver") == plugin_id and identity(item) == fingerprint
+                for item in self.devices.values()
+            ):
+                raise ValueError("Ya hay un dispositivo de esta integración con esa dirección.")
+            if not self.demo:
+                config = json.loads(self.config_path.read_text(encoding="utf-8-sig"))
+                if any(item["id"] != key and item.get("driver") == plugin_id
+                       and fingerprint and identity(item) == fingerprint
+                       for item in config["devices"]):
+                    raise ValueError("Ya hay un dispositivo de esta integración con esa dirección.")
+                stored = next((item for item in config["devices"] if item["id"] == key), None)
+                if existing and stored is None:
+                    raise ValueError("El dispositivo ya no figura en config.json.")
+                device = {**(stored or {}), **device}
+                credential_parser = getattr(plugin, "credentials", None)
+                fields = [field["id"] for field in plugin.FIELDS if secret_field(field)]
+                changed = any(data.get(field) for field in fields)
+                new_host = stored is not None and stored.get("host") != device.get("host")
+                if connection:
+                    secrets = None
+                elif credential_parser and (changed or new_host or not (device.get("credential_id") or device.get("token_env"))):
+                    secrets = credential_parser(data)
+                else:
+                    secrets = None
+                validate = getattr(plugin, "validate_device", None)
+                if callable(validate):
+                    selected = connection["secrets"] if connection else secrets
+                    validate(device, selected if selected is not None else self.device_credentials(device))
+                with self.device_locks.get(key, Lock()):
+                    self.write_item(config, self.config_path, "devices", device, secrets)
+                    if existing:
+                        self.devices[key] = device
+            else:
+                self.save_demo("devices", device)
+            if key not in self.device_locks:
+                self.device_locks[key] = Lock()
+                self.demo_power[key] = False
+            if self.demo or not existing:
+                self.devices[key] = device
+        return self.describe_device(key)
+
+    def write_item(self, config, path, section, device, secrets=None):
+        credential_file = None
+        old_key = device.get("credential_id")
+        if secrets is not None:
+            directory = self.config_dir / ".integration-credentials"
+            directory.mkdir(mode=0o700, exist_ok=True)
+            secret_key = uuid4().hex
+            credential_file = directory / secret_key
+            device["credential_id"] = secret_key
+            device.pop("token_env", None)
+        temporary = path.with_name(f".config-{uuid4().hex}.tmp")
+        try:
+            if credential_file is not None:
+                with os.fdopen(os.open(credential_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600),
+                               "w", encoding="utf-8") as file:
+                    json.dump(secrets, file)
+            devices = config.setdefault(section, [])
+            if any(item["id"] == device["id"] for item in devices):
+                config[section] = [device if item["id"] == device["id"] else item for item in devices]
+            else:
+                devices.append(device)
+            temporary.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            temporary.replace(path)
+        except Exception:
+            if credential_file is not None:
+                credential_file.unlink(missing_ok=True)
+            raise
+        finally:
+            temporary.unlink(missing_ok=True)
+        if credential_file is not None and old_key and re.fullmatch(r"[a-f0-9]{32}", old_key):
+            try:
+                (credential_file.parent / old_key).unlink(missing_ok=True)
+            except OSError:
+                print("No se pudo retirar la credencial anterior.", flush=True)
+
+    def system_info(self):
+        if self.demo:
+            return {"demo": True, "model": "Raspberry Pi (simulada)", "hostname": "kenoby-demo",
+                    "os": "Raspberry Pi OS (simulado)", "architecture": "aarch64",
+                    "cpu_temperature": 45.2, "uptime_seconds": 7320,
+                    "memory_total": 4294967296, "memory_available": 2684354560,
+                    "disk_total": 32000000000, "disk_free": 21500000000}
+        try:
+            os_name = platform.freedesktop_os_release().get("PRETTY_NAME")
+        except OSError:
+            os_name = None
+        memory = {}
+        for line in optional_text("/proc/meminfo").splitlines():
+            key, _, value = line.partition(":")
+            amount, _, _ = value.strip().partition(" ")
+            if key in ("MemTotal", "MemAvailable") and amount.isdigit():
+                memory[key] = int(amount) * 1024
+        temperature = optional_text("/sys/class/thermal/thermal_zone0/temp")
+        uptime, _, _ = optional_text("/proc/uptime").partition(" ")
+        disk = shutil.disk_usage(self.config_dir)
+        return {"demo": False, "model": optional_text("/proc/device-tree/model") or None,
+                "hostname": socket.gethostname(), "os": os_name or platform.platform(),
+                "architecture": platform.machine(),
+                "cpu_temperature": int(temperature) / 1000 if temperature.lstrip("-").isdigit() else None,
+                "uptime_seconds": int(float(uptime)) if uptime else None,
+                "memory_total": memory.get("MemTotal"), "memory_available": memory.get("MemAvailable"),
+                "disk_total": disk.total, "disk_free": disk.free}
+
+    def network_status(self):
+        if self.demo:
+            return {"wifi": True, "ethernet": False}
+        status = {"wifi": None, "ethernet": None}
+        nmcli = shutil.which("nmcli")
+        if not nmcli:
+            return status
+        try:
+            result = subprocess.run(
+                [nmcli, "-t", "-f", "TYPE,STATE", "device", "status"],
+                env={**os.environ, "LC_ALL": "C"}, capture_output=True,
+                text=True, timeout=3, check=True,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return status
+        connected = {line.partition(":")[0] for line in result.stdout.splitlines()
+                     if line.partition(":")[2] in ("connected", "connected (externally)")}
+        return {kind: kind in connected for kind in status}
+
     def describe_sensor(self, sensor):
         result = {field: sensor[field] for field in ("label", "unit", "icon")}
+        result.update(id=sensor.get("id"), show_in_header=sensor.get("show_in_header", True))
         value = None
         try:
             if self.demo:
                 value = sensor.get("demo_value")
             elif sensor.get("driver") == "miot":
-                value = miot_request(sensor)
+                value = miot.request(sensor, secrets=self.device_credentials(sensor))
             elif sensor.get("driver") == "cpu":
                 value = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
             elif sensor.get("driver") == "json":
@@ -101,7 +399,9 @@ class Panel:
 
     def snapshot(self):
         sensors = [self.pool.submit(self.describe_sensor, sensor) for sensor in self.sensors]
-        devices = list(self.pool.map(self.describe_device, self.devices))
+        with self.config_lock:
+            keys = list(self.devices)
+        devices = list(self.pool.map(self.describe_device, keys))
         return {"demo": self.demo, "sensors": [sensor.result() for sensor in sensors],
                 "devices": devices, "spaces": self.config.get("spaces"),
                 "cameras": [self.describe_camera(camera) for camera in self.config.get("cameras", [])]}
@@ -199,6 +499,21 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/api/panel":
             return self.reply(200, self.panel.snapshot())
+        if path == "/api/network":
+            return self.reply(200, self.panel.network_status())
+        if path == "/api/integrations":
+            return self.reply(200, self.panel.integrations())
+        if path == "/api/system":
+            return self.reply(200, self.panel.system_info())
+        if path == "/api/integrations/test":
+            key = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
+            device = self.panel.devices.get(key, {})
+            if device.get("driver") not in DRIVERS:
+                return self.reply(404, {"error": "Dispositivo de integración no disponible"})
+            result = self.panel.describe_device(key)
+            if result["on"] is None:
+                return self.reply(502, {"error": "No se pudo consultar el dispositivo"})
+            return self.reply(200, {"on": result["on"], "demo": self.panel.demo})
         if path == "/api/wifi":
             try:
                 return self.reply(200, self.panel.wifi())
@@ -241,6 +556,46 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, self.panel.shutdown())
             if path == "/api/wifi/scan":
                 return self.reply(200, self.panel.wifi(scan=True))
+            if path == "/api/integrations":
+                try:
+                    return self.reply(201, self.panel.add_integration_device(data))
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
+            if path == "/api/devices/preview":
+                try:
+                    return self.reply(200, self.panel.preview_device(data))
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
+            if path == "/api/connections":
+                try:
+                    return self.reply(200, self.panel.save_connection(data))
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
+            if path == "/api/integrations/discover":
+                try:
+                    return self.reply(200, self.panel.discover_integrations())
+                except BlockingIOError as error:
+                    return self.reply(409, {"error": str(error)})
+            if path == "/api/integrations/identify":
+                plugin_id = data.get("plugin")
+                plugin = DRIVERS.get(plugin_id) if isinstance(plugin_id, str) else None
+                identify = getattr(plugin, "identify", None)
+                if not callable(identify):
+                    return self.reply(404, {"error": "La integración no permite consultar el modelo."})
+                try:
+                    return self.reply(200, {"model": identify(data, self.panel.demo)})
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
+            if path == "/api/integrations/browse":
+                plugin_id = data.get("plugin")
+                plugin = DRIVERS.get(plugin_id) if isinstance(plugin_id, str) else None
+                browse = getattr(plugin, "browse", None)
+                if not callable(browse):
+                    return self.reply(404, {"error": "La integración no ofrece una lista de dispositivos."})
+                try:
+                    return self.reply(200, {"devices": browse(self.panel.connection_data(data, plugin), self.panel.demo)})
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
         except PermissionError as error:
             return self.reply(403, {"error": str(error)})
         except FileNotFoundError as error:
@@ -265,7 +620,8 @@ def main():
     has_config = args.config.is_file()
     config_path = (args.config if has_config else ROOT / "config.example.json").resolve()
     config = json.loads(config_path.read_text(encoding="utf-8-sig"))
-    panel = Panel(config, config_path.parent, args.demo or not has_config, args.allow_shutdown)
+    panel = Panel(config, config_path.parent, args.demo or not has_config,
+                  args.allow_shutdown, config_path)
     with ThreadingHTTPServer(("127.0.0.1", args.port), partial(Handler, panel=panel)) as server:
         url = f"http://127.0.0.1:{server.server_port}"
         print(f"kenoby&uppic: {url}", flush=True)

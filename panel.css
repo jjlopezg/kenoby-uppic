@@ -35,7 +35,16 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .clock { flex: none; }
 .clock time { font-size: clamp(32px, 10.4vh, 60px); line-height: .96; letter-spacing: -.055em; font-weight: 760; }
 #date { margin-top: 6px; font-size: clamp(11px, 1.85vw, 15px); color: #d3deec; }
-.sensors { display: flex; max-width: 70%; overflow: auto; scrollbar-width: thin; }
+.sensors { display: flex; min-width: 0; max-width: 70%; overflow: auto; scrollbar-width: thin; }
+.sensors:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+#network-indicators { display: flex; gap: 5px; background: transparent; padding: 2px; margin-left: auto; }
+.network-indicator { display: grid; grid-template-columns: auto auto; align-items: center; gap: 4px; padding: 6px; border: 1px solid #354660; border-radius: 9px; color: var(--muted); font-size: 11px; }
+.network-indicator span { grid-column: 1 / -1; text-align: center; }
+.network-indicator::after { content: ""; grid-column: 2; grid-row: 1; width: 7px; height: 7px; border-radius: 100%; background: currentColor; }
+.network-indicator .icon { width: 20px; height: 20px; }
+.network-indicator[data-state="on"] { color: #80e5b3; background: #102b2b; border-color: #315e53; }
+.network-indicator[data-state="off"] { color: #ffaba4; background: #291e2b; border-color: #62414e; }
+.network-indicator[data-state="unknown"]::after { background: transparent; border: 1px solid currentColor; }
 .sensor { display: flex; align-items: center; gap: 7px; padding: 3px clamp(6px, 1.5vw, 14px); flex: none; border-left: 1px solid #263449; }
 .sensor:first-child { border-left: 0; }
 .sensor .icon { color: #7bc2f2; width: clamp(16px, 3.2vw, 25px); height: clamp(16px, 3.2vw, 25px); }
@@ -76,13 +85,20 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .pages button { width: 29px; height: 30px; background: transparent; display: grid; place-items: center; }
 .pages button::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #526781; }
 .pages button[aria-current="page"]::before { width: 9px; height: 9px; background: var(--blue); }
-.dock { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.dock { display: grid; grid-template-columns: calc((100% - 21px) / 4) minmax(0, 1fr); gap: 7px; }
+.dock-shortcuts { display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - 14px) / 3); gap: 7px; overflow-x: auto; }
+.dock-shortcuts button { min-width: 0; overflow-wrap: anywhere; }
+.dock-shortcuts .icon { flex-shrink: 0; }
+.dock-shortcuts:empty { display: none; }
 .dock button, .home-actions button { min-height: 47px; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 8px; background: #19273c; font-weight: 700; font-size: clamp(12px, 2.05vw, 17px); }
 .dock button.dock-home { background: #2265a8; }
 .dock .icon { width: clamp(17px, 3vw, 26px); height: clamp(17px, 3vw, 26px); }
-.home-actions { position: absolute; bottom: calc(clamp(8px, 2.2vw, 18px) + 56px); left: clamp(8px, 2.2vw, 18px); z-index: 3; background: #0e1a2c; padding: 7px; width: 185px; display: grid; gap: 5px; border-radius: 11px; border: 1px solid #405776; box-shadow: 0 12px 30px #0008; }
-.home-actions button { justify-content: flex-start; padding-inline: 13px; }
-.home-actions button:last-child .icon { color: #ffa9a3; }
+.home-actions { position: absolute; bottom: calc(clamp(8px, 2.2vw, 18px) + 56px); left: clamp(8px, 2.2vw, 18px); z-index: 3; background: #0e1a2c; padding: 7px; width: min(250px, 90vw); max-height: calc(100dvh - 90px); overflow: auto; display: grid; gap: 5px; border-radius: 11px; border: 1px solid #405776; box-shadow: 0 12px 30px #0008; }
+.home-shortcuts { display: grid; gap: 5px; }
+.home-shortcuts:empty { display: none; }
+.home-actions button { justify-content: flex-start; padding-inline: 13px; text-align: left; overflow-wrap: anywhere; }
+.home-actions .icon { flex-shrink: 0; }
+#open-shutdown .icon { color: #ffa9a3; }
 .message { position: absolute; bottom: 76px; right: 18px; z-index: 4; max-width: calc(100% - 36px); background: #203955; border-radius: 8px; padding: 10px 14px; }
 .message:empty { display: none; }
 
@@ -91,6 +107,9 @@ dialog::backdrop { background: #020711b8; }
 .dialog-body { padding: 17px; }
 .dialog-heading, .field-row { display: flex; gap: 8px; align-items: center; }
 .dialog-heading { justify-content: space-between; }
+#settings-menu { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
+#settings-menu button { background: #24354b; }
+#settings-menu button[aria-pressed="true"] { background: #245c98; box-shadow: inset 0 -2px var(--blue); }
 .dialog-body h1 { margin: 0; font-size: 21px; }
 .dialog-body p { color: var(--muted); }
 .settings-section { display: grid; gap: 8px; padding: 12px; margin: 12px 0; border: 1px solid #304661; border-radius: 9px; }
@@ -110,12 +129,28 @@ output { color: #bbd5ee; font-size: 13px; }
 .camera-settings .field-row { flex-wrap: wrap; }
 .settings-section summary { cursor: pointer; font-weight: 700; }
 .settings-section a { color: var(--blue); }
+.integration h2 { margin: 0; font-size: 17px; }
+.integration-devices { display: grid; gap: 6px; padding: 0; }
+.integration-devices li { justify-content: space-between; flex-wrap: wrap; }
+.integration .field-row { flex-wrap: wrap; }
+#device-find .field-row, #integration-settings .field-row { flex-wrap: wrap; }
+#device-settings h2, #integration-settings h2 { margin: 0 0 10px; font-size: 17px; }
+.integration-devices:empty { display: none; }
+#device-connect details { padding: 8px; border: 1px solid #304661; border-radius: 8px; }
+#device-connect details .camera-settings { margin: 8px 0 0; }
+.integration-field { display: grid; gap: 5px; }
+#device-connect .field-row, #connection-editor .field-row { flex-wrap: wrap; }
+#system-info { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 8px 12px; margin: 0; }
+#system-info dt { color: var(--muted); }
+#system-info dd { margin: 0; overflow-wrap: anywhere; }
 
 @media (max-width: 490px) {
   .overview { flex-wrap: wrap; gap: 5px; }
-  .sensors { max-width: 100%; padding: 1px; }
+  .sensors { order: 1; flex-basis: 100%; max-width: 100%; padding: 1px; }
   .sensor { padding: 2px 6px; }
   .dock button { gap: 4px; }
+  .dock { grid-template-columns: minmax(70px, calc((100% - 21px) / 4)) minmax(0, 1fr); }
+  .dock-shortcuts { grid-auto-columns: minmax(85px, calc((100% - 14px) / 3)); }
   .dialog-body button { padding-inline: 8px; font-size: 12px; }
 }
 

@@ -12,15 +12,31 @@ python panel.py --demo --open-browser
 
 El panel empieza en http://127.0.0.1:8765. Para comprobar la pantalla de 7 pulgadas, fija 800 × 480 en la vista adaptable de las herramientas del navegador. La demo simula sensores, luces, enchufes, redes Wi-Fi y el apagado.
 
+En **Ajustes → Dispositivos → Añadir dispositivo** puedes buscar una luz simulada, probar su conexión y añadirla a un espacio. Los dispositivos y conexiones de la demo se guardan por separado en `.demo-integrations.json`. Los indicadores superiores abren **Wi-Fi y red** al tocarlos. En la Raspberry Pi muestran el estado de Wi-Fi y Ethernet según NetworkManager.
+
 ## Personalizar la pantalla
 
 En **Inicio → Ajustes** o con **+**, crea, renombra o borra espacios y marca las tarjetas de cada uno. El navegador conserva estos ajustes. La cuadrícula se adapta hasta ocho tarjetas por página a 800 × 480. Los puntos y el gesto horizontal cambian de página.
+
+En **Ajustes → Sensores**, añade, cambia o quita lecturas de la cabecera. Puedes elegir otro sensor, un nombre visible y un icono. Cada sensor físico se define en `config.json`. Usa un `id` único y estable para conservar la selección aunque cambie el nombre del sensor.
 
 ## Conectar la Raspberry Pi y los dispositivos
 
 Copia `config.example.json` a `config.json` y adapta `devices`, `sensors` y los ejecutables de `apps`. Arranca el panel sin `--demo`. Si quieres permitir **Inicio → Apagar**, arranca en Linux con `--allow-shutdown` desde una sesión local autorizada por el sistema.
 
-- **Yeelight por LAN.** Activa Control LAN en un modelo compatible, instala `yeelight` en el entorno de Python y configura `"driver": "yeelight"` y `"host": "IP_DEL_DISPOSITIVO"` en su entrada.
-- **Xiaomi MIoT.** Instala `python-miio` y configura `"driver": "miot"`, `host`, `siid`, `piid` y `token_env`. Selecciona la propiedad de encendido del modelo. `token_env` es el nombre de la variable de entorno que contiene el token del aparato.
+- **Yeelight por LAN.** Activa Control LAN en un modelo compatible e instala `yeelight` en el entorno de Python. Desde **Ajustes → Dispositivos**, busca la luz o introduce su IPv4 local y prueba la conexión. El panel guarda la entrada en `config.json`. También puedes configurar manualmente `"driver": "yeelight"` y `"host": "IP_DEL_DISPOSITIVO"`. Si copias el ejemplo, asigna la IP a la entrada `luz-salon` o retira esa entrada de muestra.
+
+- **Xiaomi MIoT.** En **Ajustes → Dispositivos → Añadir dispositivo → Buscar en la red**, selecciona el equipo Xiaomi miIO encontrado o introduce su IP en el alta manual. La búsqueda muestra la IP. Para **Consultar modelo**, instala `python-miio` e introduce el token del dispositivo. Después elige el tipo de tarjeta e indica el SIID y el PIID de la propiedad de encendido en **Configuración avanzada**. Los tokens se guardan en `.integration-credentials` junto a `config.json`, con permisos restrictivos en Linux. Incluye ese directorio en tus copias de seguridad privadas. Las configuraciones existentes con `token_env` siguen funcionando.
 - **Cámaras Xiaomi.** Comprueba la referencia en la lista de [modelos compatibles de go2rtc](https://github.com/AlexxIT/go2rtc/blob/master/internal/xiaomi/DEVICES.md). Configura la cámara en go2rtc siguiendo su [documentación](https://github.com/AlexxIT/go2rtc/blob/master/internal/xiaomi/README.md). En **Ajustes → Cámaras Xiaomi**, guarda el nombre, el modelo y la URL HTTP del visor, por ejemplo `http://127.0.0.1:1984/stream.html?src=entrada` si go2rtc se ejecuta en la misma Pi. El panel carga el visor al tocar la tarjeta y deja de cargarlo al cerrarla. Introduce las credenciales de Xiaomi en go2rtc.
 - **Wi-Fi.** **Ajustes → Wi-Fi** muestra las redes que devuelve NetworkManager. **Gestionar Wi-Fi** abre el editor del escritorio. El comando predeterminado es `nm-connection-editor` y se puede ajustar en `apps.wifi`.
+
+Los controladores de integración se registran en `integrations/__init__.py`. Cada módulo describe el tipo de tarjeta y los campos de alta, valida los datos y expone la operación `power(config, on=None)`. El panel mantiene la simulación y el catálogo de tarjetas.
+
+**Ajustes → Dispositivos → Añadir dispositivo → Buscar en la red** ejecuta el descubrimiento de los plugins compatibles. Selecciona un resultado, prueba su conexión y elige el espacio antes de guardar. El método opcional `discover(demo)` de cada plugin devuelve resultados con dirección, nombre y modelo. Al editar un dispositivo se conserva su identificador y la tarjeta permanece en los espacios guardados.
+
+**Ajustes → Información de la Pi** muestra el modelo, el sistema, la arquitectura, la temperatura, el tiempo encendida, la RAM y el almacenamiento. En la demo estos datos se simulan.
+
+### Tapo y Matter
+
+- **Tapo directo.** Instala `python-kasa` en el entorno de Python del panel. Guarda la cuenta TP-Link una vez en **Ajustes → Integraciones**, o introdúcela al dar de alta un equipo. Tras buscar y seleccionar una luz o un enchufe Tapo en **Dispositivos**, elige la conexión guardada. La compatibilidad depende del modelo y del firmware.
+- **Matter sin cuenta TP-Link.** Empareja el equipo con la [integración Matter de Home Assistant](https://www.home-assistant.io/integrations/matter/) con su código QR o numérico. Guarda la URL y un [token de acceso de Home Assistant](https://developers.home-assistant.io/docs/api/rest/) en **Ajustes → Integraciones**. En **Dispositivos**, elige Matter en el alta manual, selecciona esa conexión, pulsa **Buscar en Home Assistant** y selecciona la entidad. La misma conexión sirve para varias luces y enchufes.

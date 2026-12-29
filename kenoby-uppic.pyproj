@@ -14,11 +14,19 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="panel.py" />
+    <Compile Include="integrations\__init__.py" />
+    <Compile Include="integrations\yeelight.py" />
+    <Compile Include="integrations\miot.py" />
+    <Compile Include="integrations\tapo.py" />
+    <Compile Include="integrations\matter.py" />
     <Content Include="index.html" />
     <Content Include="panel.css" />
     <Content Include="panel.js" />
     <Content Include="config.example.json" />
     <Content Include="README.md" />
+  </ItemGroup>
+  <ItemGroup>
+    <Folder Include="integrations\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
 </Project>

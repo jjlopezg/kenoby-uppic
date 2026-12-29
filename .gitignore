@@ -1,0 +1,5 @@
+/.integration-credentials/
+/.demo-integrations.json
+/.vs/
+/config.json
+__pycache__/

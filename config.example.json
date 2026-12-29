@@ -1,12 +1,14 @@
 {
   "apps": {"ictest": ["t48-programmer"], "browser": []},
   "sensors": [
-    {"label": "Salón", "unit": "°C", "icon": "home", "demo_value": 22.4},
-    {"label": "Exterior", "unit": "°C", "icon": "cloud", "demo_value": 13.8},
-    {"label": "Humedad", "unit": "%", "icon": "drop", "demo_value": 54}
+    {"id": "salon", "label": "Salón", "unit": "°C", "icon": "home", "demo_value": 22.4},
+    {"id": "exterior", "label": "Exterior", "unit": "°C", "icon": "cloud", "demo_value": 13.8},
+    {"id": "humedad", "label": "Humedad", "unit": "%", "icon": "drop", "demo_value": 54},
+    {"id": "temperatura-taller", "label": "Temperatura del taller", "unit": "°C", "icon": "lab",
+     "demo_value": 20.6, "demo_only": true, "show_in_header": false}
   ],
   "devices": [
-    {"id": "luz-salon", "label": "Luz Xiaomi · Salón", "kind": "light", "demo_on": true},
+    {"id": "luz-salon", "label": "Luz Yeelight · Salón", "kind": "light", "driver": "yeelight", "demo_on": true},
     {"id": "luz-taller", "label": "Luz Xiaomi · Taller", "kind": "light", "demo_on": false},
     {"id": "enchufe-mesa", "label": "Enchufe · Mesa", "kind": "plug", "demo_on": true},
     {"id": "enchufe-impresora", "label": "Enchufe · Impresora", "kind": "plug", "demo_on": false},
