@@ -1,7 +1,7 @@
 """Local touchscreen dashboard. Run with Python 3.10+."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 from threading import Lock
+from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 import webbrowser
@@ -22,6 +23,8 @@ from integrations import DRIVERS, miot
 
 
 ROOT = Path(__file__).resolve().parent
+SNAPSHOT_TIMEOUT = 0.35
+READING_TTL = 7  # Reuse completed reads during retries, expire before the next 8 s poll.
 ASSETS = {
     "/": ("index.html", "text/html"),
     "/panel.css": ("panel.css", "text/css"),
@@ -64,9 +67,15 @@ class Panel:
                            for key, device in self.devices.items()}
         self.device_locks = {key: Lock() for key in self.devices}
         self.pool = ThreadPoolExecutor(max_workers=8)
+        self.readings_lock = Lock()
+        self.readings = {}
 
     def power(self, key, on=None):
         with self.device_locks[key]:
+            if on is not None:
+                # Subsequent reads queue behind this command on the device lock.
+                with self.readings_lock:
+                    self.readings.pop(("device", key), None)
             device = self.devices[key]
             if self.demo:
                 if on is not None:
@@ -90,9 +99,12 @@ class Panel:
             raise ValueError("Referencia de credencial no válida.")
         return json.loads((self.config_dir / ".integration-credentials" / key).read_text(encoding="utf-8"))
 
+    @staticmethod
+    def device_card(device):
+        return {field: device[field] for field in ("id", "label", "kind")}
+
     def describe_device(self, key):
-        config = self.devices[key]
-        result = {field: config[field] for field in ("id", "label", "kind")}
+        result = self.device_card(self.devices[key])
         try:
             result["on"] = self.power(key)
             result["status"] = "Sin configurar" if result["on"] is None else ""
@@ -175,6 +187,10 @@ class Panel:
                 secrets = plugin.credentials(data) if changed or not existing else None
                 self.write_item(config, self.config_path, "integration_connections", item, secrets)
             self.connections[key] = item
+            with self.readings_lock:
+                for device in self.devices.values():
+                    if device.get("connection_id") == key:
+                        self.readings.pop(("device", device["id"]), None)
         return {key: value for key, value in item.items() if key != "credential_id"}
 
     def preview_device(self, data):
@@ -294,6 +310,8 @@ class Panel:
                 self.demo_power[key] = False
             if self.demo or not existing:
                 self.devices[key] = device
+            with self.readings_lock:
+                self.readings.pop(("device", key), None)
         return self.describe_device(key)
 
     def write_item(self, config, path, section, device, secrets=None):
@@ -378,9 +396,14 @@ class Panel:
                      if line.partition(":")[2] in ("connected", "connected (externally)")}
         return {kind: kind in connected for kind in status}
 
-    def describe_sensor(self, sensor):
+    @staticmethod
+    def sensor_card(sensor):
         result = {field: sensor[field] for field in ("label", "unit", "icon")}
         result.update(id=sensor.get("id"), show_in_header=sensor.get("show_in_header", True))
+        return result
+
+    def describe_sensor(self, sensor):
+        result = self.sensor_card(sensor)
         value = None
         try:
             if self.demo:
@@ -397,13 +420,32 @@ class Panel:
             result["value"] = None
         return result
 
+    def _reading(self, source, read, arg):
+        # Called under readings_lock. A slow read remains shared until it finishes.
+        def timed_read():
+            return read(arg), monotonic()
+
+        job = self.readings.get(source)
+        if job is None or (job.done() and (job.exception() or monotonic() - job.result()[1] >= READING_TTL)):
+            job = self.readings[source] = self.pool.submit(timed_read)
+        return job
+
     def snapshot(self):
-        sensors = [self.pool.submit(self.describe_sensor, sensor) for sensor in self.sensors]
-        with self.config_lock:
-            keys = list(self.devices)
-        devices = list(self.pool.map(self.describe_device, keys))
-        return {"demo": self.demo, "sensors": [sensor.result() for sensor in sensors],
-                "devices": devices, "spaces": self.config.get("spaces"),
+        with self.config_lock, self.readings_lock:
+            sensors = [(sensor, self._reading(("sensor", index), self.describe_sensor, sensor))
+                       for index, sensor in enumerate(self.sensors)]
+            devices = [(device, self._reading(("device", key), self.describe_device, key))
+                       for key, device in self.devices.items()]
+
+        # A single shared deadline keeps delays independent of the number of sources.
+        done, pending = wait([job for _, job in sensors + devices], timeout=SNAPSHOT_TIMEOUT)
+        sensors = [job.result()[0] if job in done else {**self.sensor_card(sensor), "value": None}
+                   for sensor, job in sensors]
+        cards = [job.result()[0] if job in done else
+                 {**self.device_card(device), "on": None, "status": "Consultando…"}
+                 for device, job in devices]
+        return {"demo": self.demo, "sensors": sensors, "pending": bool(pending),
+                "devices": cards, "spaces": self.config.get("spaces"),
                 "cameras": [self.describe_camera(camera) for camera in self.config.get("cameras", [])]}
 
     @staticmethod
@@ -624,7 +666,7 @@ def main():
                   args.allow_shutdown, config_path)
     with ThreadingHTTPServer(("127.0.0.1", args.port), partial(Handler, panel=panel)) as server:
         url = f"http://127.0.0.1:{server.server_port}"
-        print(f"kenoby&uppic: {url}", flush=True)
+        print(f"kenoby&uppic: {url}" + (" (modo demo)" if panel.demo else ""), flush=True)
         if args.open_browser:
             webbrowser.open(url)
         try:

@@ -12,6 +12,10 @@ python panel.py --demo --open-browser
 
 El panel empieza en http://127.0.0.1:8765. Para comprobar la pantalla de 7 pulgadas, fija 800 × 480 en la vista adaptable de las herramientas del navegador. La demo simula sensores, luces, enchufes, redes Wi-Fi y el apagado.
 
+Si falta el archivo de configuración, el panel arranca automáticamente en **Modo demo** con `config.example.json`. El aviso aparece en la consola, junto a las pestañas de espacios y en Ajustes.
+
+El panel espera hasta 350 ms por el conjunto de lecturas. Si alguna tarda más, las demás ya se muestran. Las tarjetas pendientes indican **Consultando…** y los sensores pendientes muestran un guion. El panel vuelve a consultar los resultados un segundo después y reutiliza las lecturas recientes durante siete segundos. Al cambiar un interruptor se descarta la lectura anterior de ese dispositivo.
+
 En **Ajustes → Dispositivos → Añadir dispositivo** puedes buscar una luz simulada, probar su conexión y añadirla a un espacio. Los dispositivos y conexiones de la demo se guardan por separado en `.demo-integrations.json`. Los indicadores superiores abren **Wi-Fi y red** al tocarlos. En la Raspberry Pi muestran el estado de Wi-Fi y Ethernet según NetworkManager.
 
 ## Personalizar la pantalla
@@ -40,3 +44,17 @@ Los controladores de integración se registran en `integrations/__init__.py`. Ca
 
 - **Tapo directo.** Instala `python-kasa` en el entorno de Python del panel. Guarda la cuenta TP-Link una vez en **Ajustes → Integraciones**, o introdúcela al dar de alta un equipo. Tras buscar y seleccionar una luz o un enchufe Tapo en **Dispositivos**, elige la conexión guardada. La compatibilidad depende del modelo y del firmware.
 - **Matter sin cuenta TP-Link.** Empareja el equipo con la [integración Matter de Home Assistant](https://www.home-assistant.io/integrations/matter/) con su código QR o numérico. Guarda la URL y un [token de acceso de Home Assistant](https://developers.home-assistant.io/docs/api/rest/) en **Ajustes → Integraciones**. En **Dispositivos**, elige Matter en el alta manual, selecciona esa conexión, pulsa **Buscar en Home Assistant** y selecciona la entidad. La misma conexión sirve para varias luces y enchufes.
+
+## Pruebas automáticas
+
+Desde la raíz del proyecto, ejecuta las pruebas del servidor con Python 3.10 o posterior.
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+La prueba táctil de 800 × 480 usa Node.js 20 o posterior, el paquete `playwright` y Chrome. Simula las respuestas del servidor y comprueba que una lectura antigua no deshaga una orden ya confirmada. Puedes elegir otro navegador compatible con la variable `BROWSER_CHANNEL`, por ejemplo `msedge`.
+
+```sh
+node --test tests/panel.test.cjs
+```
