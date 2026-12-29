@@ -46,7 +46,9 @@ test("Multimedia táctil en modo demo", { timeout: 45000 }, async t => {
       }
       return route.continue();
     }
-    if (url.hostname === "radio.invalid") return route.fulfill({ contentType: "audio/wav", body: silence() });
+    if (route.request().resourceType() === "media") {
+      return route.fulfill({ contentType: "audio/wav", body: silence() });
+    }
     return route.fulfill({ contentType: "text/html", body: "<p>Proveedor simulado</p>" });
   });
   const source = id => page.tap('#media-sources [data-id="' + id + '"]');
@@ -61,6 +63,29 @@ test("Multimedia táctil en modo demo", { timeout: 45000 }, async t => {
     assert.ok(await page.locator(selector).evaluate(el =>
       el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight), selector);
   }
+
+  await t.test("Emisoras de un toque y cambio de directo", async () => {
+    const stations = page.locator("#radio-presets button");
+    const names = ["Rock FM", "LOS40 Classic", "KISS FM", "Cadena 100"];
+    assert.deepEqual(await stations.allTextContents(), names);
+    assert.equal(await page.getAttribute("audio", "src"), null);
+    const urls = new Set();
+    for (const [index, name] of names.entries()) {
+      await stations.nth(index).tap();
+      await loaded();
+      assert.equal(await page.textContent("#media-track"), name);
+      assert.equal(await page.inputValue("#media-name"), name);
+      const url = await page.getAttribute("audio", "src");
+      assert.equal(await page.inputValue("#media-url"), url);
+      assert.match(url, /^https:\/\/.+\.mp3$/);
+      urls.add(url);
+      assert.deepEqual(await page.locator('#radio-presets [aria-current="true"]').allTextContents(), [name]);
+      assert.ok(await page.locator("#media-body").evaluate(el => el.scrollHeight <= el.clientHeight));
+    }
+    assert.equal(urls.size, names.length);
+    await page.tap("#media-stop");
+    await page.waitForSelector('#radio-presets [aria-current="true"]', { state: "hidden" });
+  });
 
   await t.test("Radio, favoritos y persistencia", async () => {
     await setURL("https://radio.invalid/live");

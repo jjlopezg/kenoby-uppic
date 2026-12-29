@@ -4,7 +4,7 @@ const multimedia = (() => {
   const sources = new Map([
     ["radio", {
       hint: "https://…/directo.mp3", action: "Escuchar",
-      help: "Pega el enlace directo al audio de la emisora en formato MP3, AAC u Ogg.",
+      help: "Toca una emisora o añade otra con su enlace de audio.",
     }],
     ["spotify", {
       hint: "https://open.spotify.com/…", action: "Cargar",
@@ -33,6 +33,21 @@ const multimedia = (() => {
   const storageKey = "kenoby-uppic-media-v1";
   const dialog = $("media");
   const audio = $("media-audio");
+  const presets = [
+    ["Rock FM", "https://rockfm-cope-rrcast.flumotion.com/cope/rockfm-low.mp3"],
+    ["LOS40 Classic", "https://playerservices.streamtheworld.com/api/livestream-redirect/LOS40_CLASSIC.mp3"],
+    ["KISS FM", "https://kissfm.kissfmradio.cires21.com/kissfm.mp3"],
+    ["Cadena 100", "https://cadena100-streamers-mp3.flumotion.com/cope/cadena100.mp3"],
+  ];
+  for (const [name, url] of presets) {
+    const station = button(name, () => {
+      $("media-name").value = name;
+      $("media-url").value = url;
+      playAudio(name, url);
+    });
+    station.dataset.url = url;
+    $("radio-presets").append(station);
+  }
   const controls = $("media-playing");
   const message = text => { $("media-message").textContent = text; };
   const drafts = new Map();
@@ -153,6 +168,8 @@ const multimedia = (() => {
     $("media-art").replaceChildren(symbol(id));
     $("media-heading").textContent = label(id);
     $("media-help").textContent = source.help;
+    $("media-art").hidden = id === "radio";
+    $("radio-presets").hidden = id !== "radio";
     $("media-form").hidden = !source.action;
     $("amazon-mode").hidden = id !== "amazon";
     $("media-files").hidden = id !== "local";
@@ -236,6 +253,13 @@ const multimedia = (() => {
   audio.addEventListener("error", () => {
     if (audio.hasAttribute("src")) message("Audio no disponible. Revisa la emisora o vuelve a elegir el archivo.");
   });
+  function highlightStation() {
+    for (const station of $("radio-presets").children) {
+      const playing = !audio.paused && !audio.error && audio.src === station.dataset.url;
+      station.setAttribute("aria-current", String(playing));
+    }
+  }
+  for (const event of ["playing", "pause", "emptied", "error"]) audio.addEventListener(event, highlightStation);
 
   async function start() {
     const item = details();

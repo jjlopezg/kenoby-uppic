@@ -24,7 +24,7 @@ En **Ajustes → Sensores**, añade, cambia o quita lecturas de la cabecera. Pue
 
 Pulsa **Multimedia** junto a los espacios. En **Ajustes → Espacios y tarjetas** puedes añadir una tarjeta para cada fuente. También puedes crear accesos rápidos desde Inicio. Los accesos anteriores de YouTube y Spotify abren ahora su sección del panel.
 
-- **Radio online** reproduce el enlace directo de la emisión que introduzcas. Usa un formato compatible con el navegador, por ejemplo MP3. La página de la emisora y los archivos de listas de reproducción no son enlaces directos.
+- **Radio online** permite escuchar Rock FM, LOS40 Classic, KISS FM y Cadena 100 con un toque. Pulsa **Guardar** para añadir la emisora a tus favoritos. También puedes introducir el enlace directo de otra emisión en un formato compatible con el navegador, por ejemplo MP3.
 - **Spotify** admite enlaces de `open.spotify.com` a listas, álbumes, artistas, canciones, episodios y programas. El reproductor oficial puede limitarse a una previsualización. Usa **Abrir en la web** para acceder al servicio completo.
 - **YouTube** admite vídeos y listas de reproducción. Si el propietario impide la reproducción integrada, usa **Abrir en la web**. El vídeo se cierra al salir.
 - **Amazon Music** abre una ventana independiente de Chromium, Chrome o Edge. Deja el enlace vacío para entrar en `music.amazon.es` o pega un enlace de ese dominio. Si no tienes teclado, desmarca **Pantalla completa** antes de abrir la ventana. Inicia sesión en Amazon. Si el panel no encuentra el navegador, indica su ejecutable en `apps.browser` o utiliza el enlace web.
