@@ -10,6 +10,8 @@ from time import monotonic
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
+from .lighting import color, setting_value, slider
+
 ID = "miot"
 LABEL = "Xiaomi · IP y token"
 KIND = "device"
@@ -84,13 +86,18 @@ def spec_type(item, category):
     return urn[3] if len(urn) > 3 and urn[:3] == ["urn", "miot-spec-v2", category] else None
 
 
-def power_fields(model):
+@lru_cache(maxsize=64)
+def model_spec(model):
     if not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,100}", model):
-        return []
+        return {}
     urn = released_models().get(model)
     if not urn:
-        return []
-    spec = public_spec("/instance?" + urlencode({"type": urn}), 512 * 1024)
+        return {}
+    return public_spec("/instance?" + urlencode({"type": urn}), 512 * 1024)
+
+
+def power_fields(model):
+    spec = model_spec(model)
     kinds = {"light": "light", "outlet": "plug", "switch": "device"}
     device_kind = kinds.get(spec_type(spec, "device"))
     controls = []
@@ -154,11 +161,15 @@ def discover(demo):
             for host in sorted(found, key=IPv4Address)]
 
 
-def request(config, on=None, secrets=None):
+def miot_client(config, secrets):
     from miio.miot_device import MiotDevice
 
     token = secrets["token"] if secrets is not None else os.environ[config["token_env"]]
-    client = MiotDevice(config["host"], token, timeout=2)
+    return MiotDevice(config["host"], token, timeout=2)
+
+
+def request(config, on=None, secrets=None):
+    client = miot_client(config, secrets)
     siid, piid = config["siid"], config["piid"]
     response = (client.get_property_by(siid, piid) if on is None
                 else client.set_property_by(siid, piid, on))
@@ -173,3 +184,58 @@ def power(config, on=None, secrets=None):
     if type(value) not in (bool, int) or value not in (0, 1):
         raise ValueError("La propiedad seleccionada no devuelve un estado de encendido.")
     return bool(value)
+
+
+def light_controls(config, change=None, secrets=None):
+    client = miot_client(config, secrets)
+    siid, piid = config["siid"], config["piid"]
+    response = client.get_property_by(siid, piid)[0]
+    on = response.get("value")
+    if response["code"] != 0 or type(on) not in (bool, int) or on not in (0, 1):
+        raise ValueError("No se pudo leer el estado de la luz Xiaomi.")
+    try:
+        spec = model_spec(client.info().model)
+    except (OSError, ValueError, KeyError, TypeError):
+        spec = {}
+
+    fields = {}
+    controls = {}
+    names = {"brightness": "brightness", "color-temperature": "temperature", "color": "color"}
+    for service in spec.get("services", []):
+        if service.get("iid") != siid:
+            continue
+        for field in service.get("properties", []):
+            key = names.get(spec_type(field, "property"))
+            prop = field.get("iid")
+            if (not key or key in controls or not {"read", "write"}.issubset(field.get("access") or [])
+                    or type(prop) is not int or not 1 <= prop <= 65535):
+                continue
+            result = client.get_property_by(siid, prop)[0]
+            if result.get("code") != 0:
+                continue
+            value = result.get("value")
+            limits = field.get("value-range", [])
+            if key == "color":
+                control = color(value)
+            elif isinstance(limits, list) and len(limits) == 3:
+                control = slider(value, *limits)
+            else:
+                control = None
+            if control:
+                fields[key] = prop
+                controls[key] = control
+    if change:
+        key = change[0]
+        value = setting_value(controls, change)
+        if client.set_property_by(siid, fields[key], value)[0].get("code") != 0:
+            raise ValueError("La bombilla Xiaomi rechazó el ajuste.")
+        changed = client.get_property_by(siid, fields[key])[0]
+        if changed.get("code") == 0:
+            if key == "color":
+                controls[key] = color(changed.get("value")) or controls[key]
+            elif type(changed.get("value")) is int:
+                controls[key]["value"] = changed["value"]
+        response = client.get_property_by(siid, piid)[0]
+        if response.get("code") == 0 and response.get("value") in (0, 1):
+            on = response["value"]
+    return {"on": bool(on), "controls": controls}

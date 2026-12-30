@@ -17,8 +17,10 @@ from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 import webbrowser
+from copy import deepcopy
 
 from integrations import CONNECTION_PROVIDERS, DRIVERS, connection_provider_id, miot, plugin_connection_id
+from integrations.lighting import color, setting_value, slider
 import voice
 
 
@@ -107,6 +109,7 @@ class Panel:
                         if demo or not sensor.get("demo_only")]
         self.demo_power = {key: bool(device.get("demo_on"))
                            for key, device in self.devices.items()}
+        self.demo_light_settings = {}
         self.device_locks = {key: Lock() for key in self.devices}
         self.pool = ThreadPoolExecutor(max_workers=8)
 
@@ -128,6 +131,36 @@ class Panel:
                     return integration.power(device, on, self.device_credentials(device))
                 return integration.power(device, on)
             return None
+
+    def light_controls(self, key, change=None):
+        lock = self.device_locks.get(key) if isinstance(key, str) else None
+        if lock is None:
+            return None
+        with lock:
+            device = self.devices.get(key, {})
+            if device.get("kind") != "light":
+                return None
+            driver = DRIVERS.get(device.get("driver"))
+            controls = getattr(driver, "light_controls", None)
+            if self.demo:
+                options = self.demo_light_settings.setdefault(key, {
+                    "brightness": slider(70, 1, 100),
+                    "temperature": slider(3000, 1700, 6500),
+                    "color": color(0xFFD19A),
+                } if callable(controls) else {})
+                if change:
+                    value = setting_value(options, change)
+                    options[change[0]]["value"] = f"#{value:06x}" if change[0] == "color" else value
+                return {"on": self.demo_power[key], "controls": deepcopy(options), "demo": True}
+            if driver is None:
+                return {"on": None, "controls": {}}
+            credentials = self.device_credentials(device) if callable(getattr(driver, "credentials", None)) else None
+            if callable(controls):
+                return controls(device, change=change, secrets=credentials)
+            if change:
+                raise ValueError("Esta conexión solo ofrece encendido y apagado.")
+            on = driver.power(device, secrets=credentials) if credentials is not None else driver.power(device)
+            return {"on": on, "controls": {}}
 
     def device_credentials(self, device):
         if device.get("connection_id"):
@@ -406,6 +439,7 @@ class Panel:
                     items.pop(item_id)
                     self.device_locks.pop(item_id)
                     self.demo_power.pop(item_id)
+                    self.demo_light_settings.pop(item_id, None)
             else:
                 items.pop(item_id)
             if self.config.get("spaces") is not None:
@@ -695,6 +729,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"system": False})
         if path == "/api/integrations":
             return self.reply(200, self.panel.integrations())
+        if path == "/api/light":
+            key = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
+            return self.reply_light(key)
         if path == "/api/system":
             return self.reply(200, self.panel.system_info())
         if path == "/api/integrations/test":
@@ -753,6 +790,11 @@ class Handler(BaseHTTPRequestHandler):
                 if on is None:
                     return self.reply(409, {"error": "Dispositivo sin configurar"})
                 return self.reply(200, {"on": on})
+            if path == "/api/light":
+                setting = data.get("setting")
+                if setting not in ("brightness", "temperature", "color", "effect"):
+                    return self.reply(400, {"error": "Ajuste de luz no válido."})
+                return self.reply_light(data.get("id"), (setting, data.get("value")))
             if path == "/api/volume":
                 level, muted = data.get("level"), data.get("muted")
                 if (level is None and muted is None
@@ -848,6 +890,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *_):
         pass
+
+    def reply_light(self, key, change=None):
+        try:
+            result = self.panel.light_controls(key, change)
+        except ValueError as error:
+            return self.reply(400, {"error": str(error)})
+        except Exception as error:
+            print(f"Luz: {type(error).__name__}", flush=True)
+            return self.reply(502, {"error": "No se pudo comunicar con la bombilla. Comprueba su conexión."})
+        if result is None:
+            return self.reply(404, {"error": "Luz no disponible."})
+        return self.reply(200, result)
 
     def receive_voice(self):
         try:

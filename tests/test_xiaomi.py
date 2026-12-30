@@ -9,6 +9,25 @@ from panel import Panel
 
 
 class XiaomiTests(unittest.TestCase):
+    def test_light_controls_use_only_verified_properties_of_selected_service(self):
+        config = {"siid": 2, "piid": 1}
+        brightness = {"iid": 3, "type": "urn:miot-spec-v2:property:brightness:0000000D",
+                      "access": ["read", "write"], "value-range": [1, 100, 1]}
+        read_only = {**brightness, "iid": 4, "type": "urn:miot-spec-v2:property:color-temperature:0000000F",
+                     "access": ["read"]}
+        spec = {"services": [{"iid": 2, "properties": [brightness, read_only]},
+                             {"iid": 5, "properties": [brightness]}]}
+        with patch.object(miot, "miot_client") as make_client, patch.object(miot, "model_spec", return_value=spec):
+            client = make_client.return_value
+            client.get_property_by.side_effect = lambda siid, piid: [{"code": 0, "value": piid == 1 or 50}]
+            client.set_property_by.return_value = [{"code": 0}]
+            state = miot.light_controls(config, change=("brightness", 50))
+            self.assertEqual(list(state["controls"]), ["brightness"])
+            self.assertEqual(state["controls"]["brightness"]["value"], 50)
+            client.set_property_by.assert_called_once_with(2, 3, 50)
+            with self.assertRaisesRegex(ValueError, "no ofrece"):
+                miot.light_controls(config, change=("temperature", 3000))
+
     def test_selects_readable_and_writable_power_controls(self):
         switch = {"iid": 2, "type": "urn:miot-spec-v2:service:switch:0000780C"}
         power = {"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006", "format": "bool"}

@@ -1,7 +1,7 @@
 """Control commissioned Matter lights and plugs via Home Assistant."""
 
 from . import home_assistant
-from .home_assistant import credentials, device_config, identity, power
+from .home_assistant import credentials, device_config, identity, light_controls, power
 
 ID = "matter"
 LABEL = "Matter · Home Assistant"

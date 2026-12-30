@@ -1,7 +1,11 @@
 """Discover and control TP-Link Tapo lights and plugs using python-kasa."""
 
 import asyncio
+from colorsys import hsv_to_rgb, rgb_to_hsv
+from contextlib import asynccontextmanager
 from ipaddress import IPv4Address
+
+from .lighting import color, setting_value, slider
 
 ID = "tapo"
 LABEL = "TP-Link Tapo"
@@ -78,7 +82,8 @@ def discover(demo):
     return list(DEMO_DEVICES) if demo else asyncio.run(discover_tapo())
 
 
-async def set_or_read_power(config, on, secrets):
+@asynccontextmanager
+async def connected_device(config, secrets):
     discover = kasa_discovery()
     from kasa import Credentials
 
@@ -89,13 +94,66 @@ async def set_or_read_power(config, on, secrets):
     try:
         if family_kind(device) != config["kind"]:
             raise ValueError("El equipo no corresponde al tipo de Tapo seleccionado.")
-        if on is not None:
-            await (device.turn_on() if on else device.turn_off())
-        await device.update()
-        return device.is_on
+        yield device
     finally:
         await device.disconnect()
 
 
+async def set_or_read_power(config, on, secrets):
+    async with connected_device(config, secrets) as device:
+        if on is not None:
+            await (device.turn_on() if on else device.turn_off())
+        await device.update()
+        return device.is_on
+
+
 def power(config, on=None, secrets=None):
     return asyncio.run(set_or_read_power(config, on, secrets))
+
+
+def read_light(device, light, effects):
+    controls = {}
+    if light.has_feature("brightness"):
+        controls["brightness"] = slider(light.brightness, 1, 100)
+    if temperature := light.get_feature("color_temp"):
+        controls["temperature"] = slider(light.color_temp or temperature.minimum_value,
+                                         temperature.minimum_value, temperature.maximum_value)
+    if light.has_feature("hsv"):
+        hsv = light.hsv
+        rgb = [round(channel * 255) for channel in hsv_to_rgb(hsv.hue / 360, hsv.saturation / 100, 1)]
+        controls["color"] = color((rgb[0] << 16) | (rgb[1] << 8) | rgb[2])
+    if effects and effects.effect_list:
+        controls["effect"] = {"value": effects.effect, "options": list(effects.effect_list)}
+    return {"on": device.is_on, "controls": {key: item for key, item in controls.items() if item}}
+
+
+async def adjust_light(config, change, secrets):
+    from kasa import Module
+
+    async with connected_device(config, secrets) as device:
+        await device.update()
+        light = device.modules.get(Module.Light)
+        effects = device.modules.get(Module.LightEffect)
+        if light is None:
+            if change:
+                raise ValueError("Esta bombilla solo admite el control de encendido.")
+            return {"on": device.is_on, "controls": {}}
+        state = read_light(device, light, effects)
+        if change:
+            value = setting_value(state["controls"], change)
+            if change[0] == "brightness":
+                await light.set_brightness(value)
+            elif change[0] == "temperature":
+                await light.set_color_temp(value)
+            elif change[0] == "effect":
+                await effects.set_effect(value)
+            else:
+                hue, saturation, _ = rgb_to_hsv((value >> 16) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255)
+                await light.set_hsv(round(hue * 360) % 360, round(saturation * 100))
+            await device.update()
+            state = read_light(device, light, effects)
+        return state
+
+
+def light_controls(config, change=None, secrets=None):
+    return asyncio.run(adjust_light(config, change, secrets))

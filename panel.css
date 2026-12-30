@@ -110,6 +110,21 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 [aria-checked="true"] .track { background: #f2a638; }
 [aria-checked="true"] .track::after { transform: translateX(26px); }
 .card-open { border-radius: 8px; background: #214064; padding-inline: 12px; }
+.card:has(.light-card-open) { position: relative; }
+.light-card-open { display: grid; justify-items: center; gap: clamp(4px, 1.5vh, 10px);
+  width: 100%; padding: 0; border-radius: 8px; background: transparent; }
+.light-card-open::after { content: ""; position: absolute; inset: 0; border-radius: 13px; }
+.light-card-open:focus-visible::after { box-shadow: inset 0 0 0 2px var(--blue); }
+.light-card-open:hover .card-title { color: var(--blue); }
+.card:has(.light-card-open) .switch { z-index: 1; }
+#light-controls { width: min(94vw, 410px); }
+#light-controls .dialog-heading button { display: grid; place-items: center; }
+#light-fields { display: grid; gap: 8px; margin-block: 14px 8px; }
+.light-setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: 4px 10px; padding: 8px 10px; border: 1px solid #304661; border-radius: 8px; }
+.light-setting input[type="range"] { grid-column: 1 / -1; width: 100%; margin: 0; padding: 0; }
+.light-setting input[type="color"] { width: 58px; }
+.light-setting output { font-variant-numeric: tabular-nums; }
 .empty { grid-column: 1 / -1; align-self: stretch; justify-self: stretch; }
 .empty p { margin: 0 0 6px; color: var(--muted); }
 .pages { display: flex; align-items: center; justify-content: center; gap: 2px; }

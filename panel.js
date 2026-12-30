@@ -35,6 +35,7 @@ let current = saved?.current;
 let page = 0;
 let toastTimer;
 let pointerStart;
+let lightSwipeUntil = 0;
 let refreshing = false;
 
 function node(tag, name, content) {
@@ -211,11 +212,124 @@ function registerCameras() {
   for (const camera of cameras) catalog.set(camera.id, { ...camera, kind: "camera", custom: true });
 }
 
+function showLight(card) {
+  const dialog = $("light-controls");
+  const fields = $("light-fields");
+  const output = $("light-status");
+  const endpoint = "/api/light";
+  const path = endpoint + "?id=" + encodeURIComponent(card.id);
+  const labels = { brightness: "Brillo", temperature: "Temperatura de color", color: "Color", effect: "Efecto" };
+  let state;
+  let busy = false;
+  $("light-title").textContent = card.label;
+  fields.replaceChildren();
+  output.textContent = "";
+  dialog.showModal();
+  let open = true;
+  dialog.addEventListener("close", () => {
+    open = false;
+    [...$("cards").querySelectorAll(".light-card-open")].find(button => button.dataset.id === card.id)?.focus();
+  }, { once: true });
+
+  function setCardPower(on) {
+    const saved = catalog.get(card.id);
+    if (saved && on !== null) catalog.set(card.id, { ...saved, on, status: "" });
+  }
+
+  function paint() {
+    if (!open || !dialog.open || !state) return;
+    const focus = fields.contains(document.activeElement) ? document.activeElement.id : "";
+    const power = button(state.on ? "Apagar luz" : "Encender luz", () => update(null));
+    power.id = "light-power";
+    power.disabled = busy || state.on == null;
+    fields.replaceChildren(power);
+    for (const [setting, info] of Object.entries(state.controls)) {
+      if (!labels[setting]) continue;
+      const wrapper = node("div", "light-setting");
+      const label = node("label", "", labels[setting]);
+      const control = node(info.options ? "select" : "input");
+      control.id = "light-" + setting;
+      label.htmlFor = control.id;
+      control.disabled = busy;
+      wrapper.append(label);
+      if (info.options) {
+        control.append(new Option("Selecciona un efecto", "", false, false));
+        for (const option of info.options) control.append(new Option(option, option));
+        control.value = info.value ?? "";
+      } else if (setting === "color") {
+        control.type = "color";
+        control.value = info.value;
+      } else {
+        control.type = "range";
+        control.min = info.min;
+        control.max = info.max;
+        control.step = info.step;
+        control.value = info.value;
+        const displayed = node("output");
+        displayed.htmlFor = control.id;
+        const paintValue = () => { displayed.textContent = control.value + (setting === "brightness" ? "%" : " K"); };
+        paintValue();
+        control.addEventListener("input", paintValue);
+        wrapper.append(displayed);
+      }
+      control.addEventListener("change", () => {
+        if (control.type !== "range" && !control.value) return;
+        update({ setting, value: control.type === "range" ? Number(control.value) : control.value });
+      });
+      wrapper.append(control);
+      fields.append(wrapper);
+    }
+    if (focus) document.getElementById(focus)?.focus();
+  }
+
+  async function update(change) {
+    if (busy || pending.has(card.id)) return;
+    busy = true;
+    pending.add(card.id);
+    for (const field of fields.querySelectorAll("button, input, select")) field.disabled = true;
+    output.textContent = change === undefined ? "Consultando la bombilla…" : "Aplicando ajuste…";
+    try {
+      if (change === null) {
+        const power = await request("/api/power", { id: card.id, on: !state.on });
+        state.on = power.on;
+        setCardPower(power.on);
+      }
+      state = change ? await request(endpoint, { id: card.id, ...change }) : await request(path);
+      setCardPower(state.on);
+      if (open && dialog.open) {
+        output.textContent = state.on == null ? "Configura esta luz desde Ajustes → Dispositivos." :
+          state.demo ? "Modo Demo" : "";
+      }
+    } catch (error) {
+      if (open && dialog.open) output.textContent = error.message;
+    } finally {
+      pending.delete(card.id);
+      busy = false;
+      renderCards();
+      paint();
+    }
+  }
+  update();
+}
+
 function renderCard(card) {
   const tile = node("article", "card");
   tile.dataset.on = String(card.on === true);
-  tile.append(icon(card.kind === "app" ? shortcutTargets[card.app][1] : card.kind, "device-icon"),
-    node("div", "card-title", card.label));
+  const glyph = icon(card.kind === "app" ? shortcutTargets[card.app][1] : card.kind, "device-icon");
+  const title = node("span", "card-title", card.label);
+  if (card.kind === "light") {
+    const open = button("", event => {
+      if (event.detail === 0 || performance.now() >= lightSwipeUntil) showLight(card);
+    }, "light-card-open");
+    open.dataset.id = card.id;
+    open.setAttribute("aria-haspopup", "dialog");
+    open.setAttribute("aria-label", "Controles de " + card.label);
+    open.disabled = pending.has(card.id);
+    open.append(glyph, title);
+    tile.append(open);
+  } else {
+    tile.append(glyph, title);
+  }
   if (card.kind === "camera" || card.kind === "app") {
     tile.append(button(card.kind === "camera" ? "Ver directo" : "Abrir",
       () => card.kind === "camera" ? showCamera(card) : launch(card.app), "card-open"));
@@ -267,7 +381,7 @@ function renderCards() {
       button("Añadir tarjetas", openSettings));
     grid.replaceChildren(empty);
   }
-  if (focused) [...grid.querySelectorAll(".switch")].find(el => el.getAttribute("aria-label") === focused)?.focus();
+  if (focused) [...grid.querySelectorAll("button")].find(el => el.getAttribute("aria-label") === focused)?.focus();
   const dots = Array.from({ length: total }, (_, index) => {
     const dot = button("", () => selectPage(index));
     dot.setAttribute("aria-label", `Página ${index + 1} de ${total}`);
@@ -1230,7 +1344,8 @@ document.addEventListener("keydown", event => {
   if (event.key === "Escape") setHomeMenu(false);
 });
 $("workspace").addEventListener("pointerdown", event => {
-  if (event.isPrimary && event.pointerType !== "mouse" && !event.target.closest("button")) {
+  const control = event.target.closest("button");
+  if (event.isPrimary && event.pointerType !== "mouse" && (!control || control.matches(".light-card-open"))) {
     pointerStart = { x: event.clientX, y: event.clientY };
   }
 });
@@ -1239,7 +1354,10 @@ $("workspace").addEventListener("pointerup", event => {
   const dx = event.clientX - pointerStart.x;
   const dy = event.clientY - pointerStart.y;
   pointerStart = undefined;
-  if (Math.abs(dx) >= 45 && Math.abs(dx) > Math.abs(dy) * 1.3) selectPage(dx < 0 ? page + 1 : page - 1);
+  if (Math.abs(dx) >= 45 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+    lightSwipeUntil = performance.now() + 300;
+    selectPage(dx < 0 ? page + 1 : page - 1);
+  }
 });
 $("workspace").addEventListener("pointercancel", () => { pointerStart = undefined; });
 small.addEventListener("change", renderCards);

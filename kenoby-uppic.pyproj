@@ -22,6 +22,7 @@
     <Compile Include="integrations\matter.py" />
     <Compile Include="integrations\go2rtc.py" />
     <Compile Include="integrations\home_assistant.py" />
+    <Compile Include="integrations\lighting.py" />
     <Content Include="index.html" />
     <Content Include="panel.css" />
     <Content Include="panel.js" />

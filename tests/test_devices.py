@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from panel import Panel, ROOT
 
@@ -45,3 +46,23 @@ class SavedDevicesTests(unittest.TestCase):
         self.assertNotIn("enchufe-mesa", restarted.config["spaces"][0]["cards"])
         self.assertEqual(restarted.devices["luz-taller"]["label"], "Luz de pruebas")
         self.assertEqual(self.path.read_text(encoding="utf-8"), self.original)
+
+    def test_light_controls_are_independent_and_only_for_lights(self):
+        panel = self.panel(demo=True)
+        controls = panel.light_controls("luz-salon")
+        self.assertEqual(set(controls["controls"]), {"brightness", "temperature", "color"})
+        self.assertEqual(panel.light_controls("luz-salon", ("brightness", 45))["controls"]["brightness"]["value"], 45)
+        self.assertEqual(panel.light_controls("luz-salon", ("color", "#123Abc"))["controls"]["color"]["value"], "#123abc")
+        self.assertFalse(panel.power("luz-salon", False))
+        self.assertFalse(panel.light_controls("luz-salon")["on"])
+        self.assertIsNone(panel.light_controls("enchufe-mesa"))
+        self.assertEqual(panel.light_controls("luz-taller")["controls"], {})
+        with self.assertRaisesRegex(ValueError, "fuera del rango"):
+            panel.light_controls("luz-salon", ("temperature", 17000))
+
+    def test_real_light_controls_use_registered_driver(self):
+        panel = self.panel(demo=False)
+        expected = {"on": True, "controls": {"brightness": {"value": 45, "min": 1, "max": 100, "step": 1}}}
+        with patch("integrations.yeelight.light_controls", return_value=expected) as light:
+            self.assertEqual(panel.light_controls("luz-salon", ("brightness", 45)), expected)
+        light.assert_called_once_with(panel.devices["luz-salon"], change=("brightness", 45), secrets=None)

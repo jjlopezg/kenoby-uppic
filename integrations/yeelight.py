@@ -5,6 +5,8 @@ import socket
 from time import monotonic
 from urllib.parse import urlsplit
 
+from .lighting import color, setting_value, slider
+
 ID = "yeelight"
 LABEL = "Yeelight"
 KIND = "light"
@@ -79,3 +81,35 @@ def power(config, on=None):
     if state not in ("on", "off"):
         raise ValueError("Yeelight no devolvió el estado de la luz")
     return state == "on"
+
+
+def light_controls(config, change=None, secrets=None):
+    from yeelight import Bulb, BulbType
+
+    bulb = Bulb(config["host"], effect="sudden", timeout=2, model=config.get("model"))
+
+    def read():
+        properties = bulb.get_properties(["power", "bright", "ct", "rgb"])
+        if properties.get("power") not in ("on", "off"):
+            raise ValueError("Yeelight no devolvió el estado de la luz.")
+        ranges = bulb.get_model_specs().get("color_temp", {}) or {}
+        values = {key: int(properties[key]) for key in ("bright", "ct", "rgb")
+                  if str(properties.get(key, "")).isdigit()}
+        controls = {"brightness": slider(values.get("bright"), 1, 100)}
+        if bulb.bulb_type in (BulbType.Color, BulbType.WhiteTemp, BulbType.WhiteTempMood) and values.get("ct", 0) > 0:
+            controls["temperature"] = slider(values["ct"], ranges.get("min", 1700), ranges.get("max", 6500))
+        if bulb.bulb_type is BulbType.Color:
+            controls["color"] = color(values.get("rgb"))
+        return {"on": properties["power"] == "on", "controls": {key: item for key, item in controls.items() if item}}
+
+    state = read()
+    if change:
+        value = setting_value(state["controls"], change)
+        if change[0] == "brightness":
+            bulb.set_brightness(value)
+        elif change[0] == "temperature":
+            bulb.set_color_temp(value)
+        else:
+            bulb.set_rgb(value >> 16, (value >> 8) & 255, value & 255)
+        state = read()
+    return state

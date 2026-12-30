@@ -6,6 +6,8 @@ import re
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from .lighting import color, setting_value, slider
+
 ID = "home_assistant"
 LABEL = "Home Assistant"
 CONNECTION_FIELDS = [
@@ -93,3 +95,42 @@ def power(config, on=None, secrets=None):
     if state not in ("on", "off"):
         raise ValueError("La entidad de Home Assistant no está disponible.")
     return state == "on"
+
+
+def light_controls(config, change=None, secrets=None):
+    host, entity, token = config["host"], config["entity"], secrets["token"]
+    if not entity.startswith("light."):
+        raise ValueError("La entidad configurada no es una luz.")
+
+    def read():
+        state = api(host, token, f"/api/states/{entity}")
+        if state["state"] not in ("on", "off"):
+            raise ValueError("La bombilla no está disponible.")
+        attrs = state.get("attributes", {})
+        modes = set(attrs.get("supported_color_modes") or [])
+        controls = {}
+        if modes - {"onoff", "unknown"}:
+            brightness = attrs.get("brightness")
+            controls["brightness"] = slider(round(brightness * 100 / 255) if type(brightness) is int else 100, 1, 100)
+        if "color_temp" in modes:
+            low, high = attrs.get("min_color_temp_kelvin"), attrs.get("max_color_temp_kelvin")
+            controls["temperature"] = slider(attrs.get("color_temp_kelvin") or low, low, high)
+        if modes & {"hs", "xy", "rgb", "rgbw", "rgbww"}:
+            rgb = attrs.get("rgb_color") or [255, 255, 255]
+            if len(rgb) == 3 and all(type(channel) is int and 0 <= channel <= 255 for channel in rgb):
+                controls["color"] = color((rgb[0] << 16) | (rgb[1] << 8) | rgb[2])
+        options = [effect for effect in attrs.get("effect_list") or [] if isinstance(effect, str)]
+        if options:
+            controls["effect"] = {"value": attrs.get("effect"), "options": options}
+        return {"on": state["state"] == "on", "controls": {key: item for key, item in controls.items() if item}}
+
+    state = read()
+    if change:
+        key = change[0]
+        value = setting_value(state["controls"], change)
+        fields = {"brightness": "brightness_pct", "temperature": "color_temp_kelvin", "color": "rgb_color", "effect": "effect"}
+        if key == "color":
+            value = [value >> 16, (value >> 8) & 255, value & 255]
+        api(host, token, "/api/services/light/turn_on", {"entity_id": entity, fields[key]: value})
+        state = read()
+    return state
