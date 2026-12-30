@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/multimedia.css">
   <script src="/panel.js" defer></script>
   <script src="/multimedia.js" defer></script>
+  <script src="/upic.js" defer></script>
   <script src="/voice.js" defer></script>
 </head>
 <body>
@@ -49,7 +50,7 @@
       <div id="sensors" class="sensors" role="region" aria-label="Sensores" tabindex="0" hidden></div>
       <div class="overview-indicators">
         <button id="alarm-indicator" type="button" data-icon="bell" aria-haspopup="dialog" hidden></button>
-        <div id="voice-indicator" class="network-indicator" data-state="off" data-icon="mic" role="status" aria-label="Hablar con ChatGPT: apagado">
+        <div id="voice-indicator" class="network-indicator" data-state="off" data-icon="mic" role="status" aria-label="Upic apagado">
           <span>Voz</span>
         </div>
         <button id="network-indicators" type="button" aria-label="Consultar estado de Wi-Fi y Ethernet">
@@ -237,12 +238,18 @@
       </fieldset>
       <output id="settings-message" aria-live="polite"></output>
       </section>
-      <section id="voice-settings" class="settings-section" aria-label="Hablar con ChatGPT" hidden>
-        <label class="option"><input id="voice-enabled" type="checkbox"> Hablar con ChatGPT sin tocar el panel</label>
-        <label for="voice-device">Micrófono</label>
-        <select id="voice-device"></select>
-        <p>Di «ChatGPT» seguido de la orden. Mientras esté activo, el audio detectado como voz se envía a OpenAI para transcribirlo, incluso antes de reconocer esa palabra.</p>
+      <section id="voice-settings" class="settings-section" aria-label="Hablar con Upic" hidden>
+        <div class="field-row">
+          <label class="option"><input id="voice-enabled" type="checkbox"> Activar órdenes con «Upic»</label>
+          <select id="voice-device" aria-label="Micrófono"></select>
+        </div>
+        <div class="field-row">
+          <button id="voice-train" type="button">Calibrar Upic</button>
+          <button id="voice-test" type="button" class="quiet">Probar</button>
+          <button id="voice-forget" type="button" class="quiet">Borrar patrón</button>
+        </div>
         <output id="voice-message" aria-live="polite"></output>
+        <p>El patrón se guarda y se prueba en este navegador. Para dar una orden, di «Upic» y espera «Te escucho». El audio posterior se envía a OpenAI, incluso si hay una falsa activación.</p>
       </section>
       <section class="settings-section" id="shortcut-settings" hidden>
         <form id="shortcut-form" class="camera-settings">

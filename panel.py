@@ -28,6 +28,8 @@ ASSETS = {
     "/panel.css": ("panel.css", "text/css"),
     "/panel.js": ("panel.js", "text/javascript"),
     "/voice.js": ("voice.js", "text/javascript"),
+    "/upic.js": ("upic.js", "text/javascript"),
+    "/voice-worklet.js": ("voice-worklet.js", "text/javascript"),
     "/multimedia.css": ("multimedia.css", "text/css"),
     "/multimedia.js": ("multimedia.js", "text/javascript"),
     "/spotify": ("spotify.html", "text/html"),
@@ -440,6 +442,9 @@ class Panel:
         action, target = command.get("action"), command.get("target")
         if action == "ignore":
             return {"action": "ignore"}
+        browser_action = voice.panel_action(command)
+        if browser_action:
+            return browser_action
         if action == "power" and isinstance(target, str) and target in devices and type(command.get("on")) is bool:
             return {"action": action, "id": target, "on": command["on"]}
         if action == "alarm" and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", str(command.get("time", ""))):
@@ -611,7 +616,7 @@ class Handler(BaseHTTPRequestHandler):
                 or self.headers.get("Origin") != f"http://{self.headers.get('Host')}"):
             return self.reply(403, {"error": "Solo se admiten órdenes desde este panel"})
         path = urlsplit(self.path).path
-        if path == "/api/voice":
+        if path == "/api/voice/command":
             return self.receive_voice()
         try:
             length = int(self.headers.get("Content-Length", "0"))

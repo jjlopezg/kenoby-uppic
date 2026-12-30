@@ -1208,6 +1208,42 @@ function renderCalendar(focusDay = false) {
   $("calendar-events").replaceChildren(...(rows.length ? rows : [node("li", "", "Sin citas ni notas.")]));
 }
 
+function voiceCalendar({ operation, day, label, time }) {
+  const date = new Date(day + "T12:00:00");
+  if (localDay(date) !== day) return "No he entendido la fecha.";
+  const when = calendarDateFormat.format(date);
+  const entries = calendarEvents.filter(item => item.day === day);
+  if (operation === "read") {
+    if (!entries.length) return "No tienes citas el " + when + ".";
+    return "El " + when + " tienes " + entries.map(item => item.title).sort().join(". ") + ".";
+  }
+  if (operation === "open") {
+    showClockSection(true);
+    if (!$("clock-tools").open) openClock();
+    calendarDate = date;
+    resetCalendarForm();
+    renderCalendar(true);
+    return "Calendario del " + when + ".";
+  }
+  const title = time ? time + " " + label : label;
+  const same = text => title.localeCompare(text, "es", { sensitivity: "base" }) === 0;
+  if (operation === "add") {
+    if (entries.some(item => same(item.title))) return "Esa cita ya figura en el calendario.";
+    calendarEvents.push({ id: crypto.randomUUID(), day, title });
+  } else if (operation === "remove") {
+    const matches = entries.filter(item => same(item.title) ||
+      (!time && same(item.title.replace(/^\d\d:\d\d\s+/, ""))));
+    if (matches.length !== 1) return "No hay una coincidencia única. Repite con el día, la hora y el título.";
+    const event = matches[0];
+    if (!confirm("¿Quitar «" + event.title + "» del " + when + "?")) return "Cancelado.";
+    calendarEvents = calendarEvents.filter(item => item.id !== event.id);
+    if (editingEvent === event.id) resetCalendarForm();
+  } else return "No he entendido la orden de calendario.";
+  persist();
+  renderCalendar();
+  return operation === "add" ? "Anotado para el " + when + ". " + title + "." : "Cita eliminada.";
+}
+
 function showClockSection(calendar) {
   $("alarm-tools").hidden = calendar;
   $("calendar-tools").hidden = !calendar;

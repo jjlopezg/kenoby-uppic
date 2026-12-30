@@ -218,10 +218,11 @@ const multimedia = (() => {
     renderQueue();
     showActivity();
     audio.src = url;
-    audio.play().catch(error => {
+    return audio.play().catch(error => {
       if (error.name !== "AbortError" && audio.hasAttribute("src")) {
         message("No se pudo reproducir el audio. Comprueba el formato, la conexión o el enlace directo.");
       }
+      return false;
     });
   }
 
@@ -345,13 +346,14 @@ const multimedia = (() => {
         if (system) {
           $("volume-mode").textContent = "Salida general de la Raspberry Pi";
           paintVolume(result.level, result.muted);
-          return;
+          return result;
         }
       }
       $("volume-mode").textContent = "Solo radio y archivos locales. Para las demás fuentes usa su reproductor.";
       if (change?.level !== undefined) audio.volume = change.level / 100;
       if (change?.muted !== undefined) audio.muted = change.muted;
       paintVolume(Math.round(audio.volume * 100), audio.muted);
+      return { system: false, level: Math.round(audio.volume * 100), muted: audio.muted };
     } catch {
       $("volume-mode").textContent = "No se pudo consultar o ajustar el volumen. Vuelve a abrir el control.";
     } finally {
@@ -370,5 +372,70 @@ const multimedia = (() => {
   for (const control of document.querySelectorAll(".volume-open")) {
     control.addEventListener("click", () => { $("volume").showModal(); volume(); });
   }
-  return { open, hasSource: id => sources.has(id) };
+  async function voiceVolume({ operation, level }) {
+    let state = await volume();
+    if (!state) return "No se pudo consultar el volumen.";
+    if (operation === "mute" || operation === "unmute") {
+      state = await volume({ muted: operation === "mute" });
+    } else if (["up", "down", "set"].includes(operation)) {
+      const desired = operation === "set" ? level : state.level + (operation === "up" ? level : -level);
+      state = await volume({ level: Math.min(100, Math.max(0, desired)) });
+    }
+    if (!state) return "No se pudo cambiar el volumen.";
+    const scope = state.system ? "Volumen general" : "Volumen de radio y archivos";
+    return scope + (state.muted ? " silenciado." : " al " + state.level + " %.");
+  }
+
+  // Keep the microphone available for "para la radio" even if a stream stalls.
+  async function radioStatus(playback, success) {
+    let timer;
+    try {
+      const waiting = new Promise(resolve => {
+        timer = setTimeout(() => resolve("La emisora sigue conectando."), 8000);
+      });
+      return await Promise.race([waiting, playback.then(started =>
+        started === false ? "No se pudo iniciar la emisora." : success)]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function voiceRadio({ operation, target }) {
+    const active = !controls.hidden && currentFile === null;
+    if (["pause", "resume", "stop"].includes(operation)) {
+      if (!active) return "No hay una emisora activa.";
+      if (operation === "stop") {
+        stopAudio();
+        return "Radio apagada.";
+      }
+      if (operation === "pause") {
+        audio.pause();
+        return "Radio en pausa.";
+      }
+      return radioStatus(audio.play(), "Radio reanudada.");
+    }
+    const stations = new Map(presets.map(([name, url]) => [url, [name]]));
+    for (const { id, url, name } of favorites) {
+      if (id === "radio") stations.set(url, [...(stations.get(url) || []), name]);
+    }
+    const urls = [...stations.keys()];
+    let url;
+    if (operation === "play") {
+      const key = name => name.toLowerCase().normalize("NFD").replace(/[^a-z0-9]/g, "")
+        .replace("loscuarenta", "los40").replace("cadenacien", "cadena100");
+      const matches = urls.filter(link => stations.get(link).some(name => key(name) === key(target)));
+      if (matches.length !== 1) return "Indica el nombre de una emisora preconfigurada o favorita.";
+      url = matches[0];
+    } else if (operation === "next" || operation === "previous") {
+      const index = active ? urls.indexOf(audio.src) : -1;
+      const next = operation === "next";
+      url = urls[index < 0 ? (next ? 0 : urls.length - 1) : (index + (next ? 1 : -1) + urls.length) % urls.length];
+    } else return "No he entendido la orden de radio.";
+    select("radio");
+    const [name] = stations.get(url);
+    $("media-name").value = name;
+    $("media-url").value = url;
+    return radioStatus(playAudio(name, url), "Sonando " + name + ".");
+  }
+  return { open, hasSource: id => sources.has(id), voiceRadio, voiceVolume };
 })();
