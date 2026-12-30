@@ -1,27 +1,85 @@
+import http.client
 import json
+import threading
+from functools import partial
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from panel import Panel
+from panel import Handler, Panel, ThreadingHTTPServer
 import voice
 
 
 class VoiceTests(unittest.TestCase):
-    def test_wake_phrase_is_required(self):
-        with patch.object(voice, "transcribe", return_value="Enciende la luz"), patch.object(voice, "openai") as api:
-            self.assertEqual(voice.interpret(b"test", "audio/webm", {}, {}), {"action": "ignore"})
+    def test_only_command_endpoint_accepts_wav_from_panel(self):
+        panel = Panel({"devices": [], "sensors": []}, Path.cwd(), True)
+        self.addCleanup(panel.pool.shutdown)
+        with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, panel=panel)) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            origin = f"http://127.0.0.1:{server.server_port}"
+
+            def post(path="/api/voice/command", mime="audio/wav", site=origin):
+                conn = http.client.HTTPConnection(*server.server_address, timeout=3)
+                try:
+                    conn.request("POST", path, b"test", {"Origin": site, "Content-Type": mime})
+                    response = conn.getresponse()
+                    return response.status, json.loads(response.read())
+                finally:
+                    conn.close()
+
+            try:
+                command = {"action": "volume", "operation": "up"}
+                with patch.object(voice, "api_key", return_value="demo"), \
+                        patch.object(voice, "interpret", return_value=command) as interpret:
+                    self.assertNotEqual(post("/api/voice")[0], 200)
+                    self.assertEqual(post(site="https://example.org")[0], 403)
+                    self.assertEqual(post(mime="audio/webm")[0], 400)
+                    interpret.assert_not_called()
+                    self.assertEqual(post(), (200, {**command, "level": 10}))
+                    interpret.assert_called_once_with(b"test", "audio/wav", {}, {})
+            finally:
+                server.shutdown()
+
+    def test_empty_command_is_ignored(self):
+        with patch.object(voice, "transcribe", return_value=" "), patch.object(voice, "openai") as api:
+            self.assertEqual(voice.interpret(b"test", "audio/wav", {}, {}), {"action": "ignore"})
             api.assert_not_called()
 
     def test_spanish_command_uses_structured_output(self):
         result = {"action": "alarm", "time": "07:00"}
         response = {"output": [{"content": [{"type": "output_text", "text": json.dumps(result)}]}]}
         with (
-            patch.object(voice, "transcribe", return_value="ChatGPT, pon una alarma a las siete de la mañana."),
+            patch.object(voice, "transcribe", return_value="Pon una alarma a las siete de la mañana."),
             patch.object(voice, "openai", return_value=response) as api,
         ):
-            self.assertEqual(voice.interpret(b"test", "audio/webm", {}, {}), result)
-            self.assertFalse(json.loads(api.call_args.args[1])["store"])
+            self.assertEqual(voice.interpret(b"test", "audio/wav", {}, {}), result)
+            payload = json.loads(api.call_args.args[1])
+            self.assertFalse(payload["store"])
+            self.assertIn("hoy", json.loads(payload["input"]))
+            self.assertEqual(set(voice.SCHEMA["required"]), set(voice.SCHEMA["properties"]))
+
+    def test_validate_voice_controls(self):
+        for command in [
+            {"action": "volume", "operation": "set", "level": 0},
+            {"action": "radio", "operation": "play", "target": "Rock FM"},
+            {"action": "calendar", "operation": "read", "day": "2027-01-01"},
+            {"action": "calendar", "operation": "add", "day": "2028-02-29", "label": "Viaje", "time": "09:30"},
+        ]:
+            self.assertEqual(voice.panel_action({**command, "extra": "discard"}), command)
+        self.assertEqual(voice.panel_action({"action": "volume", "operation": "down"})["level"], 10)
+
+    def test_invalid_voice_controls(self):
+        for command in [
+            {"action": "radio", "operation": "play", "target": "https://example.org"},
+            {"action": "radio", "operation": "mute"},
+            {"action": "volume", "operation": "set", "level": True},
+            {"action": "volume", "operation": "up", "level": 101},
+            {"action": "volume", "operation": "set"},
+            {"action": "calendar", "operation": "read", "day": "2027-02-29"},
+            {"action": "calendar", "operation": "remove", "day": "2027-01-01"},
+            {"action": "calendar", "operation": "add", "day": "2027-01-01", "label": "Viaje", "time": "24:10"},
+        ]:
+            self.assertIsNone(voice.panel_action(command))
 
     def test_panel_validates_actions_and_reads_sensors(self):
         config = {

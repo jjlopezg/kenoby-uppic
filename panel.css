@@ -56,6 +56,12 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 #alarm-indicator { display: grid; place-items: center; min-width: 42px; margin-block: 2px; padding: 6px; border: 1px solid #66543b; border-radius: 9px; color: var(--gold); background: #2b261c; }
 #alarm-indicator .icon { width: 20px; height: 20px; }
 #voice-indicator { margin-block: 2px; min-width: 42px; }
+#voice-indicator[data-state="armed"] { background: #193e68; color: #a4dcff; border-color: #61bfff; }
+#voice-settings .field-row { flex-wrap: wrap; }
+#voice-device { flex: 1 1 210px; min-width: 0; }
+#voice-enabled { min-width: 0; flex: none; }
+#voice-settings p { margin: 0; font-size: 14px; }
+#voice-message { font-size: 15px; font-weight: 650; color: #94deff; }
 #network-indicators { display: flex; gap: 5px; background: transparent; padding: 2px; }
 .network-indicator { display: grid; grid-template-columns: auto auto; align-items: center; gap: 4px; padding: 6px; border: 1px solid #354660; border-radius: 9px; color: var(--muted); font-size: 11px; }
 .network-indicator span { grid-column: 1 / -1; text-align: center; }

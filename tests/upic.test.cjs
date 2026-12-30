@@ -1,0 +1,203 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { once } = require("node:events");
+const { spawn } = require("node:child_process");
+const path = require("node:path");
+const { chromium } = require("playwright");
+const Upic = require("../upic.js");
+
+// Non-musical test signals. Never use a real microphone, external radio or API key.
+function signal(kind, length = 20) {
+  return Array.from({ length }, (_, n) => Float32Array.from({ length: 320 }, (_, i) =>
+    kind === "quiet" ? 0 : 0.1 * Math.sin(2 * Math.PI * i *
+      (kind === "wake" ? (n < length / 2 ? 400 : 2000) : 850) / 16000)));
+}
+
+function feed(detector, frames) {
+  return frames.map(frame => detector.push(frame)).filter(Boolean);
+}
+
+test("La activación caduca, se cancela al reiniciar y solo entrega la orden posterior", async () => {
+  const wake = [...signal("wake"), ...signal("quiet", 16)];
+  const command = [...signal("other"), ...signal("quiet", 38)];
+  const sample = feed(new Upic.Detector(), wake)[0].sample;
+  const detector = new Upic.Detector([sample, sample, sample]);
+  assert.equal(feed(detector, command)[0].type, "rejected");
+  assert.equal(feed(detector, wake)[0].type, "wake");
+  assert.equal(feed(detector, signal("quiet", 250))[0].type, "timeout");
+  assert.equal(feed(detector, command)[0].type, "rejected");
+  feed(detector, wake);
+  detector.reset();
+  assert.equal(feed(detector, command)[0].type, "rejected");
+  const events = feed(detector, [...wake, ...command, ...command]);
+  assert.deepEqual(events.map(event => event.type), ["wake", "command", "rejected"]);
+  assert.deepEqual(events[1].speech, signal("other"));
+  const wav = Buffer.from(await Upic.wav(events[1].speech).arrayBuffer());
+  assert.equal(wav.readUInt32LE(24), 16000);
+  assert.equal(wav.readUInt32LE(40), wav.length - 44);
+  assert.equal(feed(detector, [...wake, ...signal("other", 410)])[1].speech.length, 400);
+});
+
+test("Recupera la escucha con ruido continuo sin activar al terminar una frase larga", () => {
+  const wake = [...signal("wake"), ...signal("quiet", 16)];
+  const sample = feed(new Upic.Detector(), wake)[0].sample;
+  const detector = new Upic.Detector([sample, sample, sample]);
+  const background = signal("other", 130).map(frame => frame.map(x => x * 0.2));
+  assert.deepEqual(feed(detector, background), [{ type: "rejected" }]);
+  assert.equal(feed(detector, wake)[0].type, "wake");
+  detector.reset();
+  assert.deepEqual(feed(detector, [...signal("other", 96), ...wake]), [{ type: "rejected" }]);
+  assert.equal(feed(detector, [...signal("quiet", 100), ...wake])[0].type, "wake");
+});
+
+test("Upic en Chrome con micrófono simulado y AudioWorklet real", { timeout: 50000 }, async t => {
+  const server = spawn(process.env.PYTHON || "python", ["-B", "panel.py", "--demo", "--port", "0"], {
+    cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => server.kill());
+  const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+  const errors = [], sent = [];
+  let available = false;
+  page.on("pageerror", e => errors.push(e.message));
+  page.setDefaultTimeout(5000);
+  await page.route("**/*", route => {
+    const req = route.request(), url = new URL(req.url());
+    if (url.origin !== base) return route.abort();
+    if (url.pathname === "/api/voice") return route.fulfill({ json: { available } });
+    if (req.method() === "POST") {
+      sent.push({ path: url.pathname, data: req.postDataBuffer() });
+      return route.fulfill({ json: { action: "volume", operation: "set", level: 37 } });
+    }
+    return route.continue();
+  });
+  await page.addInitScript(() => {
+    window.micCount = 0;
+    const mic = { deviceId: "test", label: "Prueba", kind: "audioinput" };
+    navigator.mediaDevices.enumerateDevices = async () => [mic];
+    navigator.mediaDevices.getUserMedia = async () => {
+      window.micCount++;
+      const track = Object.assign(new EventTarget(), {
+        readyState: "live", getSettings: () => mic, stop() { this.readyState = "ended"; },
+      });
+      return { getAudioTracks: () => [track], getTracks: () => [track] };
+    };
+    // Inject on the capture clock so concurrent tests cannot desynchronise two audio contexts.
+    AudioContext.prototype.createMediaStreamSource = function () {
+      const context = this;
+      const input = context.createGain();
+      // A live microphone keeps delivering silent frames between utterances.
+      const silence = context.createConstantSource();
+      silence.offset.value = 0;
+      silence.connect(input);
+      silence.start();
+      window.inject = async samples => {
+        await context.resume();
+        const source = context.createBufferSource();
+        source.buffer = context.createBuffer(1, samples.length, 16000);
+        source.buffer.copyToChannel(Float32Array.from(samples), 0);
+        source.connect(input);
+        return new Promise(resolve => {
+          source.onended = () => resolve();
+          source.start();
+        });
+      };
+      return input;
+    };
+    window.speechSynthesis.speak = utterance => utterance.onend();
+    HTMLMediaElement.prototype.play = async function () {};
+    HTMLMediaElement.prototype.load = function () {};
+  });
+  const say = async kind => {
+    const samples = signal(kind).flatMap(frame => [...frame]);
+    await page.evaluate(data => window.inject(data), samples);
+  };
+  const waitMessage = async text => {
+    try {
+      await page.waitForFunction(value => document.getElementById("voice-message").textContent.includes(value), text);
+    } catch (error) {
+      t.diagnostic("Esperaba " + text + ". Estado de voz: " + await page.textContent("#voice-message"));
+      throw error;
+    }
+  };
+  await page.goto(base);
+  await page.tap("#home-menu");
+  await page.tap("#open-settings");
+  await page.tap('[data-section="voice-settings"]');
+  assert.equal(await page.evaluate(() => micCount), 0);
+  await page.tap("#voice-train");
+  await waitMessage("Di solo");
+  for (const prompt of ["Muestra 1", "Muestra 2", "Patrón guardado"]) {
+    await say("wake");
+    await waitMessage(prompt);
+  }
+  await page.tap("#voice-test");
+  await waitMessage("Prueba local");
+  await say("wake");
+  await waitMessage("reconocido");
+  await page.tap("#voice-test");
+  await page.tap("#voice-enabled");
+  await waitMessage("Falta OPENAI_API_KEY");
+  assert.equal(await page.isChecked("#voice-enabled"), false);
+  available = true;
+  await page.check("#voice-enabled");
+  await waitMessage("Esperando");
+  await say("other");
+  await page.waitForTimeout(900);
+  assert.equal(sent.length, 0);
+  await say("wake");
+  await waitMessage("Te escucho");
+  assert.equal(sent.length, 0);
+  await say("other");
+  await page.waitForFunction(() => document.getElementById("media-audio").volume === 0.37);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].path, "/api/voice/command");
+  assert.equal(sent[0].data.toString("ascii", 0, 4), "RIFF");
+  await page.tap("#voice-forget");
+  assert.ok(await page.isDisabled("#voice-enabled"));
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("kenoby-uppic-voice-v2")).templates), []);
+
+  await t.test("Calendario local y confirmación de borrado", async () => {
+    const action = operation => page.evaluate(operation => voiceCalendar({
+      operation, day: "2027-01-02", time: "16:00", label: "Visita",
+    }), operation);
+    await action("add");
+    assert.match(await action("add"), /ya figura/);
+    assert.match(await action("read"), /16:00 Visita/);
+    await page.evaluate(() => voiceCalendar({
+      operation: "add", day: "2027-01-02", time: "15:00", label: "Visita",
+    }));
+    assert.match(await page.evaluate(() => voiceCalendar({
+      operation: "remove", day: "2027-01-02", label: "Visita",
+    })), /coincidencia única/);
+    await action("open");
+    assert.match(await page.textContent("#calendar-day-title"), /2027/);
+    page.once("dialog", dialog => dialog.dismiss());
+    assert.match(await action("remove"), /Cancelado/);
+    assert.match(await action("read"), /Visita/);
+    page.once("dialog", dialog => dialog.accept());
+    await action("remove");
+    const remaining = await action("read");
+    assert.match(remaining, /15:00 Visita/);
+    assert.doesNotMatch(remaining, /16:00/);
+  });
+  await t.test("Emisoras conocidas, parada y límites de volumen", async () => {
+    const radio = operation => page.evaluate(operation =>
+      multimedia.voiceRadio({ operation, target: "Rock FM" }), operation);
+    assert.match(await radio("play"), /Rock FM/);
+    assert.match(await radio("next"), /LOS40 Classic/);
+    assert.match(await radio("previous"), /Rock FM/);
+    assert.match(await radio("pause"), /pausa/);
+    assert.match(await radio("resume"), /reanudada/);
+    assert.match(await radio("stop"), /apagada/);
+    const volume = operation => page.evaluate(operation => multimedia.voiceVolume({ operation, level: 75 }), operation);
+    assert.match(await volume("up"), /100 %/);
+    assert.match(await volume("mute"), /silenciado/);
+    assert.match(await volume("unmute"), /100 %/);
+    assert.match(await volume("down"), /25 %/);
+    assert.match(await volume("down"), / 0 %/);
+  });
+  assert.deepEqual(errors, []);
+});

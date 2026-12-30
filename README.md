@@ -22,14 +22,25 @@ En **Ajustes → Sensores**, añade, cambia o quita lecturas de la cabecera. Pue
 
 Toca el reloj para abrir **Alarmas** y **Calendario**. Puedes guardar alarmas de una sola vez o diarias, y anotar citas por día. Los datos se guardan en el navegador. El panel tiene que estar abierto para mostrar los avisos. Después de recargar, toca la pantalla para habilitar el sonido.
 
-## Hablar con ChatGPT
+## Control por voz con Upic
 
-1. Conecta un **micrófono USB** a la Raspberry Pi mediante un interruptor USB que desconecte el dispositivo del equipo. La conexión es Pi → interruptor USB → micrófono. Comprueba que al apagarlo el micrófono desaparece de la lista de entradas del sistema. Un botón de silencio que deje el micrófono conectado puede cortar el sonido sin notificarlo al navegador.
-2. Define `OPENAI_API_KEY` en el entorno del proceso que ejecuta `panel.py` y reinícialo. Si lo ejecutas como servicio, proporciona la variable con un archivo privado de entorno accesible solo por la cuenta del servicio. Usa una clave de la API de OpenAI en el servidor.
-3. En Chromium, abre la dirección local del panel, activa **Ajustes → Voz → Hablar con ChatGPT sin tocar el panel**, concede el permiso de micrófono y selecciona el micrófono USB. La campana indica alarmas activas y el micrófono junto al Wi‑Fi indica escucha activa, procesamiento o apagado. Tras una desconexión se intenta recuperar únicamente el micrófono seleccionado.
-4. Di «ChatGPT, apaga el enchufe de la mesa», «ChatGPT, pon una alarma a las siete de la mañana» o «ChatGPT, ¿qué temperatura hay en el salón?». El panel usa los dispositivos, sensores y alarmas existentes. La respuesta se muestra y se lee en voz alta si el navegador dispone de síntesis de voz.
+1. Conecta un **micrófono USB** y abre el panel en Chromium desde `http://127.0.0.1:8765`. En **Inicio → Ajustes → Voz**, pulsa **Calibrar Upic** y permite el uso del micrófono. Si hay varias entradas, selecciona la que quieras usar antes de calibrar.
+2. En un lugar tranquilo, di solo «Upic» tres veces. Espera al aviso en pantalla entre repeticiones. **Probar** comprueba la detección en el navegador sin ejecutar órdenes. Pulsa **Terminar prueba** al acabar. Puedes calibrar y probar sin conexión y sin clave.
+3. Para ejecutar órdenes, define `OPENAI_API_KEY` en el entorno del proceso que ejecuta `panel.py` y reinícialo. Si usas un servicio, guarda la variable en un archivo privado accesible solo por la cuenta del servicio. Marca **Activar órdenes con «Upic»**. Al volver a calibrar o probar tendrás que marcarla de nuevo.
+4. Di **«Upic»**, haz una pausa y espera a ver **«Te escucho»**. Tienes cinco segundos para empezar a hablar. Di una sola orden de hasta ocho segundos. El panel muestra la respuesta y la lee en voz alta si el navegador dispone de síntesis de voz. Repite «Upic» para cada nueva orden.
 
-Mientras Voz esté habilitada, el navegador detecta actividad de audio y envía fragmentos a OpenAI para transcribirlos. La palabra «ChatGPT» se comprueba después de transcribir, antes de interpretar una orden. El panel no guarda los fragmentos. Apaga el interruptor físico para cortar la captura o deshabilita Voz en Ajustes.
+| Función | Ejemplos tras «Te escucho» |
+| --- | --- |
+| Radio | «Pon Rock FM», «Pon Los 40 Classic», «Pon Kiss FM», «Pon Cadena 100», «Siguiente emisora», «Emisora anterior», «Pausa la radio», «Reanuda la radio», «Apaga la radio» |
+| Volumen | «¿A qué volumen está?», «Pon el volumen al 35 %», «Sube el volumen», «Baja 15 puntos», «Silencia el sonido», «Quita el silencio» |
+| Calendario | «Abre el calendario del viernes», «¿Qué tengo mañana?», «Anota dentista mañana a las cinco de la tarde», «Borra dentista de mañana» |
+| Casa y alarmas | «Apaga el enchufe de la mesa», «¿Qué temperatura hay en el salón?», «Pon una alarma diaria a las siete de la mañana» |
+
+La radio también admite favoritos por nombre. El volumen cambia de diez en diez si no indicas la cantidad. Usa la salida general de la Pi si está disponible y, en la demo o sin mezclador, solo afecta a la radio y a los archivos locales. El calendario usa la fecha del equipo que ejecuta el panel y guarda las citas en el navegador. Para borrar una cita debe haber una única coincidencia y confirmarás el borrado en pantalla.
+
+**Privacidad y límites.** El navegador compara el sonido con tres patrones acústicos de tu voz. Guarda esos patrones en este perfil, sin conservar grabaciones. El ruido o una palabra parecida pueden causar errores de detección. El reconocimiento de «Upic» no identifica al hablante. Prueba en el entorno habitual y vuelve a calibrar si cambias de micrófono. **Borrar patrón** elimina las muestras y desactiva la escucha.
+
+Solo tras detectar «Upic» con las órdenes activadas, el panel envía el siguiente fragmento a OpenAI para transcribirlo. Esto también puede ocurrir tras una falsa activación. Para interpretar la orden se envían la transcripción, la fecha y los identificadores y nombres de dispositivos y sensores. La lista de citas y los enlaces de emisoras permanecen en el panel. Para dejar de escuchar, desmarca la casilla o desconecta el micrófono. Si usas un interruptor USB, comprueba que la entrada desaparece al apagarlo. El panel solo intenta recuperar el micrófono seleccionado.
 
 ## Multimedia
 
@@ -56,16 +67,16 @@ En **Multimedia → Spotify** puedes seguir usando el reproductor por enlace sin
 
 El navegador usa [OAuth con PKCE](https://developer.spotify.com/personal/documentation/web-api/concepts/authorization-code-pkce-flow). Pide los permisos del SDK, control de reproducción y lectura de listas privadas. El panel no consulta el correo ni guarda el perfil. El navegador recuerda el Client ID público y guarda temporalmente la solicitud de acceso en la pestaña durante la autorización. Los tokens y las listas quedan en memoria. Al desconectar, recargar o volver al panel se cierra la sesión del reproductor. En un equipo compartido, cierra también la sesión de Spotify en el navegador. Puedes revocar el permiso desde las [aplicaciones de tu cuenta](https://www.spotify.com/account/apps/).
 
-### Probar Multimedia
+### Probar Multimedia y Voz
 
 Desde la raíz del proyecto, ejecuta las pruebas de Python. La prueba táctil adicional requiere Node.js 20 o posterior, el paquete `playwright` y Chrome. Admite `BROWSER_CHANNEL=msedge` y la variable `PYTHON` para indicar otro ejecutable de Python.
 
 ```sh
 python -m unittest discover -s tests -v
-node --test tests/multimedia.test.cjs tests/spotify.test.cjs
+node --test tests/multimedia.test.cjs tests/spotify.test.cjs tests/upic.test.cjs
 ```
 
-Las pruebas táctiles arrancan el servidor de demo en puertos libres e interceptan las solicitudes a proveedores externos. Utilizan WAV silenciosos y simulan la autorización, la renovación de tokens, las listas y el SDK de Spotify. La reproducción protegida y el volumen de la Pi requieren una comprobación en el equipo físico.
+Las pruebas táctiles arrancan el servidor de demo en puertos libres e interceptan las solicitudes a proveedores externos. Utilizan WAV silenciosos y simulan la autorización, la renovación de tokens, las listas y el SDK de Spotify. La prueba de voz usa un micrófono simulado, señales sintéticas y respuestas simuladas del intérprete. La detección en el taller, la reproducción protegida y el volumen de la Pi requieren una comprobación en el equipo físico.
 
 ## Conectar la Raspberry Pi y los dispositivos
 
