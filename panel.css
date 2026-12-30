@@ -52,13 +52,18 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 #alarm-alert form { margin-top: 14px; }
 .sensors { display: flex; min-width: 0; max-width: 70%; overflow: auto; scrollbar-width: thin; }
 .sensors:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-#network-indicators { display: flex; gap: 5px; background: transparent; padding: 2px; margin-left: auto; }
+.overview-indicators { display: flex; align-items: stretch; gap: 5px; flex: none; margin-left: auto; }
+#alarm-indicator { display: grid; place-items: center; min-width: 42px; margin-block: 2px; padding: 6px; border: 1px solid #66543b; border-radius: 9px; color: var(--gold); background: #2b261c; }
+#alarm-indicator .icon { width: 20px; height: 20px; }
+#voice-indicator { margin-block: 2px; min-width: 42px; }
+#network-indicators { display: flex; gap: 5px; background: transparent; padding: 2px; }
 .network-indicator { display: grid; grid-template-columns: auto auto; align-items: center; gap: 4px; padding: 6px; border: 1px solid #354660; border-radius: 9px; color: var(--muted); font-size: 11px; }
 .network-indicator span { grid-column: 1 / -1; text-align: center; }
 .network-indicator::after { content: ""; grid-column: 2; grid-row: 1; width: 7px; height: 7px; border-radius: 100%; background: currentColor; }
 .network-indicator .icon { width: 20px; height: 20px; }
 .network-indicator[data-state="on"] { color: #80e5b3; background: #102b2b; border-color: #315e53; }
 .network-indicator[data-state="off"] { color: #ffaba4; background: #291e2b; border-color: #62414e; }
+.network-indicator[data-state="busy"] { color: var(--gold); background: #2b261c; border-color: #66543b; }
 .network-indicator[data-state="unknown"]::after { background: transparent; border: 1px solid currentColor; }
 .sensor { display: flex; align-items: center; gap: 7px; padding: 3px clamp(6px, 1.5vw, 14px); flex: none; border-left: 1px solid #263449; }
 .sensor:first-child { border-left: 0; }

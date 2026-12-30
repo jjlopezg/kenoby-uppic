@@ -1073,6 +1073,7 @@ function resetAlarmForm() {
 }
 
 function renderAlarms() {
+  updateAlarmIndicator();
   const rows = [...alarms].sort((a, b) => a.time.localeCompare(b.time)).map(alarm => {
     const row = node("li", "field-row");
     const toggle = button(alarm.enabled ? "Desactivar" : "Activar", () => {
@@ -1098,6 +1099,15 @@ function renderAlarms() {
     return row;
   });
   $("alarm-list").replaceChildren(...(rows.length ? rows : [node("li", "", "No hay alarmas.")]));
+}
+
+function updateAlarmIndicator() {
+  const active = alarms.filter(alarm => alarm.enabled).length;
+  const indicator = $("alarm-indicator");
+  indicator.hidden = active === 0;
+  const label = active === 1 ? "1 alarma activa" : `${active} alarmas activas`;
+  indicator.setAttribute("aria-label", `${label}. Abrir alarmas.`);
+  indicator.title = label;
 }
 
 function activateAlarmAudio() {
@@ -1136,6 +1146,7 @@ function checkAlarms(now) {
   }
   persist();
   if ($("clock-tools").open) renderAlarms();
+  else updateAlarmIndicator();
   $("alarm-alert-text").textContent = due.map(alarm => `${alarm.time} · ${alarm.label}`).join(" / ");
   if (!$("alarm-alert").open) $("alarm-alert").showModal();
   stopAlarmAudio();
@@ -1204,7 +1215,7 @@ function showClockSection(calendar) {
   $("show-calendar").setAttribute("aria-pressed", String(calendar));
 }
 
-$("open-clock").addEventListener("click", () => {
+function openClock() {
   activateAlarmAudio();
   resetAlarmForm();
   resetCalendarForm();
@@ -1212,6 +1223,11 @@ $("open-clock").addEventListener("click", () => {
   renderAlarms();
   renderCalendar();
   $("clock-tools").showModal();
+}
+$("open-clock").addEventListener("click", openClock);
+$("alarm-indicator").addEventListener("click", () => {
+  showClockSection(false);
+  openClock();
 });
 $("show-alarms").addEventListener("click", () => showClockSection(false));
 $("show-calendar").addEventListener("click", () => showClockSection(true));
@@ -1224,18 +1240,22 @@ $("alarm-form").addEventListener("submit", event => {
   activateAlarmAudio();
   const time = $("alarm-time").value;
   if (!time) return;
+  saveClockAlarm(time, $("alarm-label").value.trim(), $("alarm-repeat").checked, editingAlarm);
+  resetAlarmForm();
+});
+
+function saveClockAlarm(time, label, repeat, id) {
   const now = new Date();
-  const existing = alarms.find(alarm => alarm.id === editingAlarm);
+  const existing = alarms.find(alarm => alarm.id === id);
   const alarm = {
-    id: editingAlarm ?? crypto.randomUUID(), time, label: $("alarm-label").value.trim() || "Alarma",
-    repeat: $("alarm-repeat").checked, enabled: existing?.enabled ?? true,
+    id: id ?? crypto.randomUUID(), time, label: label || "Alarma",
+    repeat, enabled: existing?.enabled ?? true,
     lastDay: time === localMinute(now) ? localDay(now) : undefined,
   };
   alarms = existing ? alarms.map(item => item.id === alarm.id ? alarm : item) : [...alarms, alarm];
   persist();
-  resetAlarmForm();
   renderAlarms();
-});
+}
 for (const [id, delta] of [["calendar-prev", -1], ["calendar-next", 1]]) {
   $(id).addEventListener("click", () => {
     calendarDate = new Date(calendarDate.getFullYear(), calendarDate.getMonth() + delta, 1);
@@ -1265,6 +1285,7 @@ function updateClock() {
   checkAlarms(now);
 }
 updateClock();
+updateAlarmIndicator();
 renderShortcuts();
 setInterval(updateClock, 1000);
 refresh();

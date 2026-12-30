@@ -19,6 +19,7 @@ from uuid import uuid4
 import webbrowser
 
 from integrations import DRIVERS, miot
+import voice
 
 
 ROOT = Path(__file__).resolve().parent
@@ -26,6 +27,7 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/panel.css": ("panel.css", "text/css"),
     "/panel.js": ("panel.js", "text/javascript"),
+    "/voice.js": ("voice.js", "text/javascript"),
     "/multimedia.css": ("multimedia.css", "text/css"),
     "/multimedia.js": ("multimedia.js", "text/javascript"),
     "/spotify": ("spotify.html", "text/html"),
@@ -73,6 +75,7 @@ class Panel:
         self.config_lock = Lock()
         self.connection_lock = Lock()
         self.discovery_lock = Lock()
+        self.voice_lock = Lock()
         self.devices = {device["id"]: device for device in config["devices"]}
         self.connections = {item["id"]: item for item in config.get("integration_connections", [])}
         self.demo_file = config_dir / ".demo-integrations.json" if demo and config_path else None
@@ -428,6 +431,30 @@ class Panel:
                 "devices": devices, "spaces": self.config.get("spaces"),
                 "cameras": [self.describe_camera(camera) for camera in self.config.get("cameras", [])]}
 
+    def voice_command(self, audio, mime):
+        with self.config_lock:
+            devices = {key: item["label"] for key, item in self.devices.items()
+                       if item["kind"] in ("light", "plug")}
+        sensors = {str(index): sensor["label"] for index, sensor in enumerate(self.sensors)}
+        command = voice.interpret(audio, mime, devices, sensors)
+        action, target = command.get("action"), command.get("target")
+        if action == "ignore":
+            return {"action": "ignore"}
+        if action == "power" and isinstance(target, str) and target in devices and type(command.get("on")) is bool:
+            return {"action": action, "id": target, "on": command["on"]}
+        if action == "alarm" and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", str(command.get("time", ""))):
+            label = command.get("label")
+            return {"action": action, "time": command["time"], "repeat": command.get("repeat") is True,
+                    "label": label[:60].strip() if isinstance(label, str) else ""}
+        if action == "sensor" and isinstance(target, str) and target in sensors:
+            sensor = self.describe_sensor(self.sensors[int(target)])
+            value = sensor["value"]
+            reading = f'{value:g} {sensor["unit"]}' if value is not None else "sin lectura disponible"
+            return {"action": action, "message": f'{sensor["label"]}: {reading}.'}
+        question = command.get("question")
+        return {"action": "clarify", "message": question[:200] if isinstance(question, str) and question.strip()
+                else "No pude identificar una única acción. Repite la orden completa."}
+
     @staticmethod
     def describe_camera(camera):
         source = urlsplit(camera.get("viewer", ""))
@@ -547,6 +574,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/api/panel":
             return self.reply(200, self.panel.snapshot())
+        if path == "/api/voice":
+            return self.reply(200, {"available": bool(voice.api_key())})
         if path == "/api/network":
             return self.reply(200, self.panel.network_status())
         if path == "/api/volume":
@@ -581,6 +610,9 @@ class Handler(BaseHTTPRequestHandler):
         if (not self.local_request()
                 or self.headers.get("Origin") != f"http://{self.headers.get('Host')}"):
             return self.reply(403, {"error": "Solo se admiten órdenes desde este panel"})
+        path = urlsplit(self.path).path
+        if path == "/api/voice":
+            return self.receive_voice()
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 2048:
@@ -590,7 +622,6 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except (ValueError, UnicodeError):
             return self.reply(400, {"error": "Solicitud no válida"})
-        path = urlsplit(self.path).path
         try:
             if path == "/api/power":
                 key = data.get("id")
@@ -676,6 +707,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *_):
         pass
+
+    def receive_voice(self):
+        if not voice.api_key():
+            return self.reply(503, {"error": "Configura OPENAI_API_KEY en el proceso del panel."})
+        mime = self.headers.get_content_type()
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if mime not in voice.AUDIO_FILES or not 0 < length <= voice.MAX_AUDIO:
+            return self.reply(400, {"error": "Formato o tamaño de audio no válido."})
+        if not self.panel.voice_lock.acquire(blocking=False):
+            return self.reply(409, {"error": "Ya se está procesando una orden de voz."})
+        try:
+            audio = self.rfile.read(length)
+            return self.reply(200, self.panel.voice_command(audio, mime))
+        except Exception as error:
+            print(f"Voz: {type(error).__name__}", flush=True)
+            return self.reply(502, {"error": "No se pudo consultar la API de OpenAI."})
+        finally:
+            self.panel.voice_lock.release()
 
 
 def main():

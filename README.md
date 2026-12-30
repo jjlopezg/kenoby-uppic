@@ -22,6 +22,15 @@ En **Ajustes → Sensores**, añade, cambia o quita lecturas de la cabecera. Pue
 
 Toca el reloj para abrir **Alarmas** y **Calendario**. Puedes guardar alarmas de una sola vez o diarias, y anotar citas por día. Los datos se guardan en el navegador. El panel tiene que estar abierto para mostrar los avisos. Después de recargar, toca la pantalla para habilitar el sonido.
 
+## Hablar con ChatGPT
+
+1. Conecta un **micrófono USB** a la Raspberry Pi mediante un interruptor USB que desconecte el dispositivo del equipo. La conexión es Pi → interruptor USB → micrófono. Comprueba que al apagarlo el micrófono desaparece de la lista de entradas del sistema. Un botón de silencio que deje el micrófono conectado puede cortar el sonido sin notificarlo al navegador.
+2. Define `OPENAI_API_KEY` en el entorno del proceso que ejecuta `panel.py` y reinícialo. Si lo ejecutas como servicio, proporciona la variable con un archivo privado de entorno accesible solo por la cuenta del servicio. Usa una clave de la API de OpenAI en el servidor.
+3. En Chromium, abre la dirección local del panel, activa **Ajustes → Voz → Hablar con ChatGPT sin tocar el panel**, concede el permiso de micrófono y selecciona el micrófono USB. La campana indica alarmas activas y el micrófono junto al Wi‑Fi indica escucha activa, procesamiento o apagado. Tras una desconexión se intenta recuperar únicamente el micrófono seleccionado.
+4. Di «ChatGPT, apaga el enchufe de la mesa», «ChatGPT, pon una alarma a las siete de la mañana» o «ChatGPT, ¿qué temperatura hay en el salón?». El panel usa los dispositivos, sensores y alarmas existentes. La respuesta se muestra y se lee en voz alta si el navegador dispone de síntesis de voz.
+
+Mientras Voz esté habilitada, el navegador detecta actividad de audio y envía fragmentos a OpenAI para transcribirlos. La palabra «ChatGPT» se comprueba después de transcribir, antes de interpretar una orden. El panel no guarda los fragmentos. Apaga el interruptor físico para cortar la captura o deshabilita Voz en Ajustes.
+
 ## Multimedia
 
 Pulsa **Multimedia** junto a los espacios. En **Ajustes → Espacios y tarjetas** puedes añadir una tarjeta para cada fuente. También puedes crear accesos rápidos desde Inicio. Los accesos anteriores de YouTube y Spotify abren ahora su sección del panel.
