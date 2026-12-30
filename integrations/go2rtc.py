@@ -8,6 +8,8 @@ LABEL = "Cámara · go2rtc"
 CONNECTION_LABEL = "Servidor go2rtc"
 KIND = "camera"
 HELP = "Configura primero la cámara en go2rtc. Selecciona un servidor guardado y escribe el nombre de la fuente, o pega la URL del visor."
+DOCUMENTATION = {"label": "Modelos Xiaomi compatibles con go2rtc",
+                 "url": "https://github.com/AlexxIT/go2rtc/blob/master/internal/xiaomi/DEVICES.md"}
 FIELDS = [
     {"id": "model", "label": "Modelo de cámara", "maxLength": 80, "optional": True, "demo": True},
     {"id": "stream", "label": "Nombre de la fuente en go2rtc", "placeholder": "entrada",

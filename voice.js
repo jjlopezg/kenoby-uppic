@@ -293,8 +293,8 @@
     $("voice-key-form").reset();
     stopLocalMode();
   });
-  $("settings-menu").addEventListener("click", () => {
-    if ($("voice-settings").hidden) {
+  $("settings").addEventListener("settingssectionchange", event => {
+    if (event.detail !== "voice-settings") {
       $("voice-key-form").reset();
       stopLocalMode();
     } else refreshKeyStatus();

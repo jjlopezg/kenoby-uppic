@@ -1,26 +1,34 @@
 """Power control for Xiaomi devices that expose an MIoT switch."""
 
 import os
+import json
 import re
 import socket
+from functools import lru_cache
 from ipaddress import IPv4Address
 from time import monotonic
+from urllib.parse import urlencode
+from urllib.request import urlopen
 
 ID = "miot"
-LABEL = "Xiaomi MIoT"
+LABEL = "Xiaomi · IP y token"
 KIND = "device"
-HELP = "Introduce el token miIO y pulsa Consultar modelo antes de elegir el tipo de tarjeta. Configura la propiedad de encendido en Avanzado."
+HELP = "Introduce la IP y el token miIO y pulsa Consultar modelo. Si el modelo está publicado, el panel busca sus controles de encendido."
+ALTERNATE = {"id": "xiaomi_home", "label": "Usar cuenta Xiaomi Home"}
+DOCUMENTATION = {"label": "Cómo obtener el token miIO",
+                 "url": "https://www.home-assistant.io/integrations/xiaomi_miio/#retrieving-the-access-token"}
+SPEC_ROOT = "https://miot-spec.org/miot-spec-v2"
 DISCOVERY_PORT = 54321
 DISCOVERY_HELLO = bytes.fromhex("21310020") + b"\xff" * 28
 DEMO_HOST = "192.0.2.63"
 FIELDS = [
-    {"id": "host", "label": "Dirección IPv4", "placeholder": "192.168.1.50"},
+    {"id": "host", "label": "Dirección IPv4", "placeholder": "192.168.1.50", "demo": True, "demoOptional": True},
+    {"id": "token", "label": "Token miIO", "type": "password", "length": 32, "demo": True, "realOnly": True},
     {"id": "kind", "label": "Tipo de tarjeta", "options": [
         ["device", "Dispositivo"], ["light", "Luz"], ["plug", "Enchufe"],
     ]},
-    {"id": "siid", "label": "ID de servicio (SIID)", "type": "number"},
-    {"id": "piid", "label": "ID de propiedad de encendido (PIID)", "type": "number"},
-    {"id": "token", "label": "Token miIO", "type": "password", "length": 32},
+    {"id": "siid", "label": "ID de servicio (SIID)", "type": "number", "advanced": True, "demo": True, "demoOptional": True},
+    {"id": "piid", "label": "ID de propiedad de encendido (PIID)", "type": "number", "advanced": True, "demo": True, "demoOptional": True},
 ]
 
 
@@ -57,9 +65,58 @@ def credentials(data):
     return {"token": token}
 
 
+def public_spec(path, limit):
+    with urlopen(SPEC_ROOT + path, timeout=5) as response:
+        return json.loads(response.read(limit))
+
+
+@lru_cache(maxsize=1)
+def released_models():
+    models = {}
+    for item in public_spec("/instances?status=released", 8 * 1024 * 1024)["instances"]:
+        model, urn = item.get("model"), item.get("type")
+        if isinstance(model, str) and isinstance(urn, str) and urn.startswith("urn:miot-spec-v2:device:"):
+            models[model] = urn
+    return models
+
+
+def spec_type(item, category):
+    urn = str(item.get("type", "")).split(":")
+    return urn[3] if len(urn) > 3 and urn[:3] == ["urn", "miot-spec-v2", category] else None
+
+
+def power_fields(model):
+    if not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,100}", model):
+        return []
+    urn = released_models().get(model)
+    if not urn:
+        return []
+    spec = public_spec("/instance?" + urlencode({"type": urn}), 512 * 1024)
+    kinds = {"light": "light", "outlet": "plug", "switch": "device"}
+    device_kind = kinds.get(spec_type(spec, "device"))
+    controls = []
+    for service in spec.get("services", []):
+        service_kind = spec_type(service, "service")
+        kind = (device_kind or "device") if service_kind == "switch" else kinds.get(service_kind)
+        siid = service.get("iid")
+        if kind is None or type(siid) is not int or not 1 <= siid <= 65535:
+            continue
+        for field in service.get("properties", []):
+            piid = field.get("iid")
+            if (spec_type(field, "property") == "on" and field.get("format") == "bool"
+                    and {"read", "write"}.issubset(field.get("access") or [])
+                    and type(piid) is int and 1 <= piid <= 65535):
+                label = str(service.get("description") or "Encendido")[:70]
+                controls.append({"label": f"{label} · SIID {siid}, PIID {piid}",
+                                 "values": {"siid": siid, "piid": piid, "kind": kind}})
+    return controls
+
+
 def identify(data, demo):
     if demo:
-        return "Xiaomi MIoT (simulado)"
+        return {"model": "Xiaomi MIoT (simulado)", "choices": [
+            {"label": "Enchufe simulado", "values": {"siid": 2, "piid": 1, "kind": "plug"}},
+        ]}
     host = local_host(data)
     token = credentials(data)["token"]
     try:
@@ -67,7 +124,14 @@ def identify(data, demo):
     except ImportError:
         raise FileNotFoundError("Instala python-miio en el entorno de Python del panel.") from None
 
-    return MiotDevice(host, token, timeout=2).info().model
+    model = MiotDevice(host, token, timeout=2).info().model
+    try:
+        choices = power_fields(model)
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"model": model, "message": "El modelo respondió, pero no se pudo consultar su ficha. Puedes indicar los campos avanzados si los conoces."}
+    return {"model": model, "choices": choices, **({} if choices else {
+        "message": "No hay un control de encendido estándar en la ficha. Introduce SIID y PIID solo si conoces los del equipo.",
+    })}
 
 
 def discover(demo):

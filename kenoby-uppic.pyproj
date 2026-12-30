@@ -21,6 +21,8 @@
     <Compile Include="integrations\tapo.py" />
     <Compile Include="integrations\matter.py" />
     <Compile Include="integrations\go2rtc.py" />
+    <Compile Include="integrations\xiaomi_home.py" />
+    <Compile Include="integrations\home_assistant.py" />
     <Content Include="index.html" />
     <Content Include="panel.css" />
     <Content Include="panel.js" />
@@ -36,6 +38,7 @@
     <Content Include="tests\upic.test.cjs" />
     <Compile Include="tests\test_multimedia.py" />
     <Compile Include="tests\test_voice.py" />
+    <Compile Include="tests\test_xiaomi.py" />
     <Content Include="tests\multimedia.test.cjs" />
     <Content Include="config.example.json" />
     <Content Include="README.md" />

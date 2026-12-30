@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 import webbrowser
 
-from integrations import DRIVERS, miot
+from integrations import CONNECTION_PROVIDERS, DRIVERS, connection_provider_id, miot, plugin_connection_id
 import voice
 
 
@@ -135,15 +135,20 @@ class Panel:
 
     def integrations(self):
         with self.config_lock:
-            connections = [{key: value for key, value in item.items() if key != "credential_id"}
+            connections = [{"id": item["id"], "driver": connection_provider_id(item["driver"]),
+                            "label": item["label"], "host": item.get("host")}
                            for item in self.connections.values()]
+            providers = [{"id": provider.ID, "label": getattr(provider, "CONNECTION_LABEL", provider.LABEL),
+                          "fields": provider.CONNECTION_FIELDS} for provider in CONNECTION_PROVIDERS.values()]
             unmanaged = [{"id": item["id"], "label": item["label"]}
                          for item in self.devices.values() if item.get("driver") not in DRIVERS]
-            return {"demo": self.demo, "connections": connections, "unmanaged": unmanaged, "plugins": [
+            return {"demo": self.demo, "connections": connections, "connectionProviders": providers,
+                    "unmanaged": unmanaged, "plugins": [
                 {"id": plugin.ID, "label": plugin.LABEL, "fields": plugin.FIELDS,
                  "kind": plugin.KIND,
-                 "connectionLabel": getattr(plugin, "CONNECTION_LABEL", plugin.LABEL),
-                 "connectionFields": getattr(plugin, "CONNECTION_FIELDS", None),
+                 "connectionDriver": plugin_connection_id(plugin),
+                 "alternate": getattr(plugin, "ALTERNATE", None),
+                 "documentation": getattr(plugin, "DOCUMENTATION", None),
                  "help": getattr(plugin, "HELP", ""),
                  "browse": callable(getattr(plugin, "browse", None)),
                  "identify": callable(getattr(plugin, "identify", None)),
@@ -169,7 +174,7 @@ class Panel:
             return None
         with self.connection_lock:
             connection = self.connections.get(key) if isinstance(key, str) else None
-            if connection is None or connection["driver"] != plugin.ID:
+            if connection is None or connection_provider_id(connection["driver"]) != plugin_connection_id(plugin):
                 raise ValueError("Selecciona una conexión compatible.")
             if self.demo:
                 return {**connection, "secrets": {}}
@@ -183,30 +188,31 @@ class Panel:
                 **(connection["secrets"] or {})}
 
     def save_connection(self, data):
-        plugin_id, label = data.get("plugin"), data.get("label")
-        plugin = DRIVERS.get(plugin_id) if isinstance(plugin_id, str) else None
-        if not getattr(plugin, "CONNECTION_FIELDS", None):
-            raise ValueError("Selecciona una integración que admita conexiones reutilizables.")
+        provider_id, label = data.get("provider", data.get("plugin")), data.get("label")
+        provider_id = connection_provider_id(provider_id) if isinstance(provider_id, str) else None
+        provider = CONNECTION_PROVIDERS.get(provider_id)
+        if provider is None:
+            raise ValueError("Selecciona un proveedor de conexión instalado.")
         if not isinstance(label, str) or not 1 <= len(label.strip()) <= 45:
             raise ValueError("Introduce un nombre de hasta 45 caracteres.")
         key = data.get("id") or uuid4().hex
         if not isinstance(key, str):
             raise ValueError("Conexión no válida.")
-        configure = getattr(plugin, "connection_config", None)
+        configure = getattr(provider, "connection_config", None)
         properties = configure(data, self.demo) if configure else {}
         with self.config_lock, self.connection_lock:
             existing = self.connections.get(key)
-            if data.get("id") and (existing is None or existing["driver"] != plugin_id):
+            if data.get("id") and (existing is None or connection_provider_id(existing["driver"]) != provider_id):
                 raise ValueError("La conexión ya no está disponible.")
             if existing and existing.get("host") != properties.get("host"):
                 raise ValueError("Para cambiar de controlador, crea otra conexión.")
-            item = {**(existing or {}), "id": key, "driver": plugin_id, "label": label.strip(), **properties}
+            item = {**(existing or {}), "id": key, "driver": provider_id, "label": label.strip(), **properties}
             if self.demo:
                 self.save_demo("integration_connections", item)
             else:
                 config = json.loads(self.config_path.read_text(encoding="utf-8-sig"))
-                changed = any(data.get(field["id"]) for field in plugin.CONNECTION_FIELDS if secret_field(field))
-                parser = getattr(plugin, "credentials", None)
+                changed = any(data.get(field["id"]) for field in provider.CONNECTION_FIELDS if secret_field(field))
+                parser = getattr(provider, "credentials", None)
                 secrets = parser(data) if callable(parser) and (changed or not existing) else None
                 self.write_item(config, self.config_path, "integration_connections", item, secrets)
             self.connections[key] = item
@@ -740,7 +746,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not callable(identify):
                     return self.reply(404, {"error": "La integración no permite consultar el modelo."})
                 try:
-                    return self.reply(200, {"model": identify(data, self.panel.demo)})
+                    if plugin_id == miot.ID and not self.panel.demo and not data.get("token"):
+                        key = data.get("id")
+                        saved = self.panel.devices.get(key, {}) if isinstance(key, str) else {}
+                        if saved.get("driver") == miot.ID and saved.get("host") == data.get("host"):
+                            secrets = self.panel.device_credentials(saved) or {}
+                            token = secrets.get("token") or os.getenv(saved.get("token_env", ""), "")
+                            data = {**data, "token": token}
+                    result = identify(data, self.panel.demo)
+                    return self.reply(200, result if isinstance(result, dict) else {"model": result})
                 except ValueError as error:
                     return self.reply(400, {"error": str(error)})
             if path == "/api/integrations/browse":

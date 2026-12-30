@@ -7,6 +7,7 @@ ID = "tapo"
 LABEL = "TP-Link Tapo"
 KIND = "plug"
 HELP = "Busca tu Tapo en la red o introduce su IP. Para los modelos Matter, puedes usar la integración Matter sin cuenta TP-Link."
+ALTERNATE = {"id": "matter", "label": "Usar Matter si es compatible"}
 FIELDS = [
     {"id": "host", "label": "Dirección IPv4", "placeholder": "192.168.1.50"},
     {"id": "kind", "label": "Tipo de tarjeta", "options": [["plug", "Enchufe"], ["light", "Luz"]]},

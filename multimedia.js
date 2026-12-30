@@ -366,9 +366,8 @@ const multimedia = (() => {
   audio.addEventListener("volumechange", () => {
     if (!system) paintVolume(Math.round(audio.volume * 100), audio.muted);
   });
-  for (const header of document.querySelectorAll("#settings .dialog-heading, #camera .dialog-heading")) {
-    header.lastElementChild.before(document.querySelector(".volume-open").cloneNode(true));
-  }
+  const cameraHeader = $("camera").querySelector(".dialog-heading");
+  cameraHeader.lastElementChild.before(document.querySelector(".volume-open").cloneNode(true));
   for (const control of document.querySelectorAll(".volume-open")) {
     control.addEventListener("click", () => { $("volume").showModal(); volume(); });
   }
