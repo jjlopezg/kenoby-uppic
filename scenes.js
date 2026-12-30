@@ -11,6 +11,18 @@ let sceneDraft = [];
 
 for (const scene of sceneItems) catalog.set(scene.id, { ...scene, kind: "scene" });
 
+function updateSceneVoiceExample() {
+  const hint = $("scene-voice-example");
+  const label = $("scene-name").value.trim();
+  hint.hidden = !$("scene-by-voice").checked || !label;
+  hint.textContent = hint.hidden ? "" : `Tras la palabra de activación, di «Activa la escena ${label}».`;
+}
+
+function sceneVoiceHeader() {
+  const entries = sceneItems.filter(scene => scene.byVoice).map(scene => [scene.id, scene.label]);
+  return entries.length ? encodeURIComponent(JSON.stringify(Object.fromEntries(entries))) : "";
+}
+
 function renderSceneCard(tile, scene) {
   const activate = button(runningScenes.has(scene.id) ? "Aplicando…" : "Activar",
     () => applyScene(scene), "card-open");
@@ -38,6 +50,9 @@ function renderSceneSettings(id = sceneSelector.value) {
     ...sceneItems.map(item => new Option(item.label, item.id)));
   sceneSelector.value = scene?.id ?? "";
   $("scene-name").value = scene?.label ?? "";
+  $("scene-in-dock").checked = Boolean(scene?.inDock);
+  $("scene-by-voice").checked = Boolean(scene?.byVoice);
+  updateSceneVoiceExample();
   sceneDraft = (scene?.actions ?? []).map(action => ({ ...action, settings: { ...action.settings } }));
   scenePlacement.replaceChildren(new Option("Colocar después", ""),
     ...(spaces ?? []).map(space => new Option(space.label, space.id)));
@@ -152,6 +167,8 @@ function sceneLightSettings(action, controls) {
 }
 
 sceneSelector.addEventListener("change", () => renderSceneSettings());
+$("scene-name").addEventListener("input", updateSceneVoiceExample);
+$("scene-by-voice").addEventListener("change", updateSceneVoiceExample);
 sceneDevice.addEventListener("change", () => { $("scene-add-device").disabled = !sceneDevice.value; });
 $("scene-add-device").addEventListener("click", () => {
   if (!sceneDevice.value || sceneDraft.some(action => action.id === sceneDevice.value)) return;
@@ -170,9 +187,17 @@ sceneEditor.addEventListener("submit", event => {
     return;
   }
   const id = sceneSelector.value || `scene:${crypto.randomUUID()}`;
-  const scene = { id, label, actions: sceneDraft.map(action => ({
-    ...action, settings: action.on ? { ...action.settings } : {},
-  })) };
+  const byVoice = $("scene-by-voice").checked;
+  const collator = new Intl.Collator("es", { sensitivity: "base" });
+  if (byVoice && sceneItems.some(item => item.id !== id && item.byVoice && collator.compare(item.label, label) === 0)) {
+    sceneMessage.textContent = "Otra escena de voz ya usa ese nombre. Elige uno distinto.";
+    $("scene-name").focus();
+    return;
+  }
+  const scene = {
+    id, label, inDock: $("scene-in-dock").checked, byVoice,
+    actions: sceneDraft.map(action => ({ ...action, settings: action.on ? { ...action.settings } : {} })),
+  };
   if (sceneSelector.value) {
     sceneItems = sceneItems.map(item => item.id === id ? scene : item);
   } else {
@@ -183,6 +208,7 @@ sceneEditor.addEventListener("submit", event => {
   catalog.set(id, { ...scene, kind: "scene" });
   persist();
   renderCards();
+  renderShortcuts();
   renderSceneSettings(id);
   sceneMessage.textContent = "Escena guardada.";
 });
@@ -195,12 +221,16 @@ $("scene-delete").addEventListener("click", () => {
   for (const space of spaces ?? []) space.cards = space.cards.filter(id => id !== scene.id);
   persist();
   renderCards();
+  renderShortcuts();
   renderSceneSettings("");
   sceneMessage.textContent = "Escena eliminada.";
 });
 
-async function applyScene(scene) {
-  if (runningScenes.has(scene.id)) return;
+async function applyScene(scene, announce = notify) {
+  if (runningScenes.has(scene.id)) {
+    announce(`La escena «${scene.label}» ya se está aplicando.`);
+    return;
+  }
   runningScenes.add(scene.id);
   renderCards();
   const failures = await Promise.all(scene.actions.map(async action => {
@@ -229,5 +259,5 @@ async function applyScene(scene) {
   runningScenes.delete(scene.id);
   renderCards();
   const missing = failures.filter(Boolean);
-  notify(missing.length ? `«${scene.label}» quedó incompleta. Revisa ${missing.join(", ")}.` : `Escena «${scene.label}» activada.`);
+  announce(missing.length ? `«${scene.label}» quedó incompleta. Revisa ${missing.join(", ")}.` : `Escena «${scene.label}» activada.`);
 }

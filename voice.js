@@ -113,6 +113,10 @@
       catalog.set(result.id, { ...card, on: changed.on, status: "" });
       renderCards();
       speak(current, card.label + (changed.on ? ": encendido." : ": apagado."));
+    } else if (action === "scene") {
+      const scene = sceneItems.find(item => item.byVoice && item.id === result.id);
+      if (!scene) return speak(current, "La escena ya no está disponible por voz.");
+      await applyScene(scene, message => speak(current, message));
     } else if (action === "alarm" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(result.time)) {
       saveClockAlarm(result.time, result.label ?? "", result.repeat === true);
       activateAlarmAudio();
@@ -134,7 +138,11 @@
     status("busy", "procesando la orden");
     const timeout = setTimeout(() => current.abort.abort(), 44000);
     try {
-      const response = await fetch("/api/voice/command", { method: "POST", body: clip, signal: current.abort.signal });
+      const scenes = sceneVoiceHeader();
+      const headers = scenes ? { "X-Upic-Voice-Scenes": scenes } : undefined;
+      const response = await fetch("/api/voice/command", {
+        method: "POST", body: clip, signal: current.abort.signal, headers,
+      });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
       clearTimeout(timeout);

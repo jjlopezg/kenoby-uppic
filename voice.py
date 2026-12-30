@@ -4,6 +4,8 @@ import json
 import os
 import re
 from datetime import date
+from unicodedata import combining, normalize
+from urllib.parse import unquote
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
@@ -106,6 +108,39 @@ def panel_action(command):
     return result
 
 
+def scene_catalog(header):
+    if not header:
+        return {}
+    if len(header) > 32768:
+        raise ValueError("La lista de escenas de voz es demasiado larga.")
+    scenes = json.loads(unquote(header, errors="strict"))
+    if not isinstance(scenes, dict) or any(
+        not re.fullmatch(r"scene:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", scene_id)
+        or not isinstance(label, str) or not 1 <= len(label.strip()) <= 45
+        for scene_id, label in scenes.items()
+    ):
+        raise ValueError("La lista de escenas de voz no es válida.")
+    return scenes
+
+
+def voice_words(text):
+    letters = "".join(letter for letter in normalize("NFKD", text.casefold()) if not combining(letter))
+    return " ".join(re.findall(r"[^\W_]+", letters))
+
+
+def scene_command(utterance, scenes):
+    match = re.fullmatch(r"(?:por favor )?(?:activa|activar|aplica|ejecuta|pon|inicia) (?:la )?escena (.+)",
+                         voice_words(utterance))
+    if not match:
+        return None
+    name = match[1]
+    matches = [scene_id for scene_id, label in scenes.items()
+               if name in (voice_words(label), voice_words(label) + " por favor")]
+    if len(matches) == 1:
+        return {"action": "scene", "target": matches[0]}
+    return {"action": "clarify", "question": "Di el nombre de una escena habilitada para voz."}
+
+
 def openai(path, body, content_type="application/json", *, key=None):
     request = Request(f"https://api.openai.com/v1/{path}", data=body, headers={
         "Authorization": f"Bearer {api_key() if key is None else key}", "Content-Type": content_type,
@@ -128,11 +163,14 @@ def transcribe(audio, mime, *, key=None):
     return openai("audio/transcriptions", b"".join(parts), f"multipart/form-data; boundary={boundary}", key=key)["text"]
 
 
-def interpret(audio, mime, devices, sensors, *, key=None):
+def interpret(audio, mime, devices, sensors, *, key=None, scenes=None):
     # The browser only records the command after recognizing the wake word locally.
     utterance = transcribe(audio, mime, key=key).strip()[:500]
     if not utterance:
         return {"action": "ignore"}
+    scene = scene_command(utterance, scenes or {})
+    if scene:
+        return scene
     system = (
         "Eres el intérprete de voz de un panel doméstico en español. "
         "Interpreta una sola orden inequívoca. Usa exclusivamente estas acciones: "

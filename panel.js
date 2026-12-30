@@ -551,7 +551,19 @@ function renderShortcuts() {
     return shortcut;
   }
   $("home-shortcuts").replaceChildren(...shortcuts.map(shortcutButton));
-  $("dock-shortcuts").replaceChildren(...shortcuts.filter(item => item.inDock).map(shortcutButton));
+  const dock = $("dock-shortcuts");
+  const scroll = dock.scrollLeft;
+  const sceneButtons = sceneItems.filter(scene => scene.inDock).map(scene => {
+    const control = button(scene.label, () => {
+      setHomeMenu(false);
+      applyScene(scene);
+    });
+    control.prepend(icon("star"));
+    control.setAttribute("aria-label", "Activar escena " + scene.label + " desde la barra inferior");
+    return control;
+  });
+  dock.replaceChildren(...sceneButtons, ...shortcuts.filter(item => item.inDock).map(shortcutButton));
+  dock.scrollLeft = scroll;
 }
 
 function updateShortcutDestination() {

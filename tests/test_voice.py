@@ -6,6 +6,7 @@ from functools import partial
 from pathlib import Path
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 
 from panel import Handler, Panel, ThreadingHTTPServer
 import voice
@@ -19,10 +20,13 @@ class VoiceTests(unittest.TestCase):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             origin = f"http://127.0.0.1:{server.server_port}"
 
-            def post(path="/api/voice/command", mime="audio/wav", site=origin):
+            def post(path="/api/voice/command", mime="audio/wav", site=origin, metadata=None):
                 conn = http.client.HTTPConnection(*server.server_address, timeout=3)
                 try:
-                    conn.request("POST", path, b"test", {"Origin": site, "Content-Type": mime})
+                    headers = {"Origin": site, "Content-Type": mime}
+                    if metadata is not None:
+                        headers["X-Upic-Voice-Scenes"] = metadata
+                    conn.request("POST", path, b"test", headers)
                     response = conn.getresponse()
                     return response.status, json.loads(response.read())
                 finally:
@@ -37,7 +41,16 @@ class VoiceTests(unittest.TestCase):
                     self.assertEqual(post(mime="audio/webm")[0], 400)
                     interpret.assert_not_called()
                     self.assertEqual(post(), (200, {**command, "level": 10}))
-                    interpret.assert_called_once_with(b"test", "audio/wav", {}, {}, key="demo")
+                    interpret.assert_called_once_with(b"test", "audio/wav", {}, {}, key="demo", scenes={})
+                scene_id = "scene:00000000-0000-4000-8000-000000000001"
+                with patch.object(voice, "api_key", return_value="demo"), \
+                        patch.object(voice, "transcribe", return_value="Activa la escena Cine."), \
+                        patch.object(voice, "openai") as api:
+                    scenes = quote(json.dumps({scene_id: "Cine"}))
+                    self.assertEqual(post(metadata=scenes), (200, {"action": "scene", "id": scene_id}))
+                    self.assertEqual(post()[1]["action"], "clarify")
+                    self.assertEqual(post(metadata="%7B")[0], 400)
+                    api.assert_not_called()
             finally:
                 server.shutdown()
 
@@ -69,6 +82,15 @@ class VoiceTests(unittest.TestCase):
         with patch.object(voice, "transcribe", return_value=" "), patch.object(voice, "openai") as api:
             self.assertEqual(voice.interpret(b"test", "audio/wav", {}, {}), {"action": "ignore"})
             api.assert_not_called()
+
+    def test_voice_scene_requires_an_explicit_unambiguous_name(self):
+        scenes = {"scene:a": "Café y Luz", "scene:b": "Lectura"}
+        self.assertEqual(voice.scene_command("Por favor, activa la escena Café y Luz.", scenes),
+                         {"action": "scene", "target": "scene:a"})
+        self.assertIsNone(voice.scene_command("Apaga la luz", scenes))
+        self.assertEqual(voice.scene_command("Activa la escena Cine", scenes)["action"], "clarify")
+        ambiguous = {**scenes, "scene:c": "Cafe y Luz"}
+        self.assertEqual(voice.scene_command("Activa la escena Café y Luz", ambiguous)["action"], "clarify")
 
     def test_spanish_command_uses_structured_output(self):
         result = {"action": "alarm", "time": "07:00"}

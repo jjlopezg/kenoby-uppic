@@ -569,15 +569,17 @@ class Panel:
                 "devices": devices, "spaces": spaces,
                 "cameras": [self.describe_camera(camera) for camera in cameras]}
 
-    def voice_command(self, audio, mime, *, key=None):
+    def voice_command(self, audio, mime, *, key=None, scenes=None):
         with self.config_lock:
             devices = {key: item["label"] for key, item in self.devices.items()
                        if item["kind"] in ("light", "plug")}
         sensors = {str(index): sensor["label"] for index, sensor in enumerate(self.sensors)}
-        command = voice.interpret(audio, mime, devices, sensors, key=key)
+        command = voice.interpret(audio, mime, devices, sensors, key=key, scenes=scenes)
         action, target = command.get("action"), command.get("target")
         if action == "ignore":
             return {"action": "ignore"}
+        if action == "scene" and isinstance(target, str) and target in (scenes or {}):
+            return {"action": "scene", "id": target}
         browser_action = voice.panel_action(command)
         if browser_action:
             return browser_action
@@ -922,7 +924,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(409, {"error": "Ya se está procesando una orden de voz."})
         try:
             audio = self.rfile.read(length)
-            return self.reply(200, self.panel.voice_command(audio, mime, key=key))
+            try:
+                scenes = voice.scene_catalog(self.headers.get("X-Upic-Voice-Scenes"))
+            except (ValueError, UnicodeError):
+                return self.reply(400, {"error": "La lista de escenas de voz no es válida."})
+            return self.reply(200, self.panel.voice_command(audio, mime, key=key, scenes=scenes))
         except Exception as error:
             print(f"Voz: {type(error).__name__}", flush=True)
             return self.reply(502, {"error": "No se pudo consultar la API de OpenAI."})
