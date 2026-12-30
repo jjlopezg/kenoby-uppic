@@ -26,6 +26,7 @@
     <Content Include="index.html" />
     <Content Include="panel.css" />
     <Content Include="panel.js" />
+    <Content Include="scenes.js" />
     <Content Include="upic.js" />
     <Content Include="voice-worklet.js" />
     <Content Include="voice.js" />

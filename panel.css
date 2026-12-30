@@ -125,6 +125,14 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .light-setting input[type="range"] { grid-column: 1 / -1; width: 100%; margin: 0; padding: 0; }
 .light-setting input[type="color"] { width: 58px; }
 .light-setting output { font-variant-numeric: tabular-nums; }
+.scene-form { display: grid; gap: 7px; min-width: 0; }
+.scene-form .field-row { flex-wrap: wrap; }
+.scene-form .field-row select { flex: 1 1 130px; min-width: 0; }
+.scene-action { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 8px;
+  border: 1px solid #304661; border-radius: 8px; }
+.scene-action .field-row input { min-width: 0; }
+.scene-action output:empty, .scene-form output:empty { display: none; }
+.scene-action .integration-field { grid-template-columns: minmax(0, 1fr) minmax(85px, 1fr); align-items: center; }
 .empty { grid-column: 1 / -1; align-self: stretch; justify-self: stretch; }
 .empty p { margin: 0 0 6px; color: var(--muted); }
 .pages { display: flex; align-items: center; justify-content: center; gap: 2px; }

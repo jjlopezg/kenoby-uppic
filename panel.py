@@ -30,6 +30,7 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/panel.css": ("panel.css", "text/css"),
     "/panel.js": ("panel.js", "text/javascript"),
+    "/scenes.js": ("scenes.js", "text/javascript"),
     "/voice.js": ("voice.js", "text/javascript"),
     "/upic.js": ("upic.js", "text/javascript"),
     "/voice-worklet.js": ("voice-worklet.js", "text/javascript"),

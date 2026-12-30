@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/panel.css">
   <link rel="stylesheet" href="/multimedia.css">
   <script src="/panel.js" defer></script>
+  <script src="/scenes.js" defer></script>
   <script src="/multimedia.js" defer></script>
   <script src="/upic.js" defer></script>
   <script src="/voice.js" defer></script>
@@ -241,6 +242,9 @@
         <button type="button" data-section="system-settings" aria-controls="system-settings">
           <span class="settings-icon" data-tint="green" data-icon="device"></span><span>Información de la Pi</span>
         </button>
+        <button type="button" data-section="scene-settings" aria-controls="scene-settings">
+          <span class="settings-icon" data-tint="violet" data-icon="star"></span><span>Escenas</span>
+        </button>
       </nav>
       <section id="space-settings" class="settings-section" hidden>
         <label for="space-select">Espacio</label>
@@ -378,6 +382,27 @@
           </div>
         </form>
         <output id="header-sensor-message" aria-live="polite"></output>
+      </section>
+      <section class="settings-section" id="scene-settings" aria-label="Escenas" hidden>
+        <label for="scene-select">Escena</label>
+        <select id="scene-select"></select>
+        <form id="scene-form" class="scene-form">
+          <label for="scene-name">Nombre</label>
+          <input id="scene-name" maxlength="45" required autocomplete="off">
+          <label for="scene-device">Añadir un equipo a la escena</label>
+          <div class="field-row">
+            <select id="scene-device"></select>
+            <button type="button" id="scene-add-device" class="quiet">Añadir</button>
+          </div>
+          <div id="scene-actions" class="scene-form"></div>
+          <label for="scene-space" id="scene-space-label">Mostrar tarjeta en</label>
+          <select id="scene-space"></select>
+          <div class="field-row">
+            <button type="submit">Guardar escena</button>
+            <button type="button" id="scene-delete" class="danger" hidden>Eliminar escena</button>
+          </div>
+          <output id="scene-message" aria-live="polite"></output>
+        </form>
       </section>
       <section class="settings-section" id="system-settings" aria-label="Información de la Pi" hidden>
         <dl id="system-info"></dl>

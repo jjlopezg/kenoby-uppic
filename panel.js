@@ -30,6 +30,7 @@ let shortcuts = saved?.dockCustomized ? savedShortcuts : [...defaultShortcuts, .
 let headerSensors = Array.isArray(saved?.headerSensors) ? saved.headerSensors : null;
 let alarms = saved?.alarms ?? [];
 let calendarEvents = saved?.calendarEvents ?? [];
+let sceneItems = Array.isArray(saved?.sceneItems) ? saved.sceneItems : [];
 let sensorSources = new Map();
 let current = saved?.current;
 let page = 0;
@@ -83,7 +84,7 @@ async function request(path, data) {
 function persist() {
   try {
     localStorage.setItem(storageKey, JSON.stringify({
-      spaces, current, cameras, shortcuts, dockCustomized: true, headerSensors, alarms, calendarEvents,
+      spaces, current, cameras, shortcuts, dockCustomized: true, headerSensors, alarms, calendarEvents, sceneItems,
     }));
   } catch {
     notify("El navegador no pudo guardar los ajustes.");
@@ -315,6 +316,7 @@ function showLight(card) {
 function renderCard(card) {
   const tile = node("article", "card");
   tile.dataset.on = String(card.on === true);
+  if (card.kind === "scene") return renderSceneCard(tile, card);
   const glyph = icon(card.kind === "app" ? shortcutTargets[card.app][1] : card.kind, "device-icon");
   const title = node("span", "card-title", card.label);
   if (card.kind === "light") {
@@ -444,6 +446,7 @@ async function refresh() {
       [sensor.id || `sensor:${sensor.label}:${index}`, sensor]));
     renderSensors();
     if (!hadSources && !$("sensor-settings").hidden) renderSensorSettings();
+    if (!$("scene-settings").hidden) refreshSceneChoices();
     if (!$("spaces").children.length) renderSpaces();
     renderCards();
   } catch (error) {
@@ -512,6 +515,7 @@ function showSettingsSection(id) {
   if (id === "integration-settings") refreshIntegrations();
   if (id === "sensor-settings") renderSensorSettings();
   if (id === "system-settings") refreshSystemInfo();
+  if (id === "scene-settings") renderSceneSettings();
 }
 
 for (const tab of settingsButtons) {
