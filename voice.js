@@ -5,19 +5,23 @@
   const media = navigator.mediaDevices;
   const checkbox = $("voice-enabled");
   const selector = $("voice-device");
-  const train = $("voice-train");
+  const word = $("voice-word");
+  const cancelTraining = $("voice-cancel-training");
   const test = $("voice-test");
   const forget = $("voice-forget");
-  let settings = { enabled: false, device: "", templates: [] };
+  const validWord = /^\p{L}[\p{L}\p{M}]{1,23}$/u;
+  let settings = { enabled: false, device: "", templates: [], word: "Upic" };
   try { settings = { ...settings, ...JSON.parse(localStorage.getItem(key)) }; } catch {}
   if (!Upic.valid(settings.templates)) {
     settings.templates = [];
     settings.enabled = false;
   }
+  if (!validWord.test(settings.word)) settings.word = "Upic";
   let session;
   let attempt = 0;
   let connecting = false;
   checkbox.checked = Boolean(settings.enabled);
+  word.value = settings.templates.length ? settings.word : "";
 
   function remember() {
     try { localStorage.setItem(key, JSON.stringify(settings)); }
@@ -25,18 +29,20 @@
   }
 
   function buttons(mode) {
-    train.textContent = mode === "train" ? "Cancelar" : "Calibrar Upic";
+    cancelTraining.hidden = mode !== "train";
+    $("voice-enabled-label").textContent = settings.templates.length ?
+      "Activar órdenes con «" + settings.word + "»" : "Activar órdenes de voz";
     test.textContent = mode === "test" ? "Terminar prueba" : "Probar";
     const calibrated = settings.templates.length === 3;
     checkbox.disabled = !calibrated || Boolean(mode);
     test.disabled = !calibrated || mode === "train";
-    train.disabled = mode === "test";
+    word.disabled = Boolean(mode);
     forget.disabled = !calibrated || Boolean(mode);
   }
 
   function status(state, detail) {
     const indicator = $("voice-indicator");
-    const name = "Upic: " + detail;
+    const name = "Voz: " + detail;
     indicator.querySelector("span").textContent = state === "armed" ? "Habla" : "Voz";
     indicator.dataset.state = state;
     indicator.title = name;
@@ -133,7 +139,7 @@
       clearTimeout(timeout);
       current.processing = false;
       if (session === current) status(current.track.muted ? "off" : "on",
-        current.track.muted ? "micrófono silenciado" : "Esperando «Upic»");
+        current.track.muted ? "micrófono silenciado" : "Esperando «" + current.word + "»");
     }
   }
 
@@ -151,32 +157,34 @@
     if (mode === "train") {
       const sample = event.sample;
       if (!sample || current.enrolled.some(ref => Upic.distance(sample, ref) > 0.33)) {
-        return status("busy", "Muestra distinta o demasiado larga. Repite solo «Upic».");
+        return status("busy", "Muestra distinta o demasiado larga. Repite solo «" + current.word + "».");
       }
       current.enrolled.push(sample);
       if (current.enrolled.length < 3) {
-        return status("busy", "Muestra " + current.enrolled.length + " de 3. Repite «Upic».");
+        return status("busy", "Muestra " + current.enrolled.length + " de 3. Repite «" + current.word + "».");
       }
       settings.templates = current.enrolled;
+      settings.word = current.word;
       remember();
       stop("Patrón guardado. Pulsa Probar o activa las órdenes.");
       return;
     }
     if (mode === "test") {
       detector.reset();
-      return status("on", event.type === "wake" ? "¡Upic reconocido! Prueba local." : "No coincide. Prueba otra vez.");
+      return status("on", event.type === "wake" ? "¡«" + current.word + "» reconocido! Prueba local." :
+        "No coincide. Prueba otra vez.");
     }
     if (event.type === "wake") {
       status("armed", "Te escucho. Di una orden.");
       notify("Te escucho");
     } else if (event.type === "timeout") {
-      status("on", "Esperando «Upic»");
+      status("on", "Esperando «" + current.word + "»");
     } else if (event.type === "command") {
       sendClip(current, Upic.wav(event.speech));
     }
   }
 
-  async function start(mode = "") {
+  async function start(mode = "", chosenWord = settings.word) {
     if ((!mode && !settings.enabled) || session || connecting) return;
     if (!media?.getUserMedia || !window.AudioWorkletNode) {
       return status("off", "Abre el panel en 127.0.0.1 con un navegador compatible con AudioWorklet.");
@@ -193,7 +201,7 @@
         if (!server.available) {
           settings.enabled = checkbox.checked = false;
           remember();
-          throw new Error("Falta OPENAI_API_KEY. Puedes calibrar y probar Upic sin conexión.");
+          throw new Error("Falta la clave de OpenAI. Puedes calibrar y probar la palabra sin conexión.");
         }
       }
       if (token !== attempt) return;
@@ -218,7 +226,7 @@
       if (token !== attempt) return;
       const capture = new AudioWorkletNode(context, "upic-capture", { channelCount: 1, channelCountMode: "explicit" });
       const detector = new Upic.Detector(mode === "train" ? [] : settings.templates);
-      const current = { stream, track, context, capture, detector, mode,
+      const current = { stream, track, context, capture, detector, mode, word: chosenWord,
         enrolled: [], abort: new AbortController() };
       session = current;
       capture.port.onmessage = event => listen(current, event.data);
@@ -228,8 +236,8 @@
         if (session !== current) return;
         detector.reset();
         const active = !track.muted && context.state === "running";
-        const prompt = mode === "train" ? "Di solo «Upic» y haz una pausa. Necesito tres muestras." :
-          mode === "test" ? "Prueba local. Di «Upic»." : "Esperando «Upic»";
+        const prompt = mode === "train" ? "Di solo «" + chosenWord + "» y haz una pausa. Necesito tres muestras." :
+          mode === "test" ? "Prueba local. Di «" + chosenWord + "»." : "Esperando «" + chosenWord + "»";
         status(active ? "on" : "off", active ? prompt :
           track.muted ? "micrófono silenciado" : "toca el panel para habilitar el micrófono");
       }
@@ -253,30 +261,73 @@
   }
 
   // Training and testing are isolated from the command workflow, even without an API key.
-  function localMode(mode) {
+  function localMode(mode, chosenWord) {
     const cancel = session?.mode === mode || connecting;
     stop("Escucha desactivada.");
     settings.enabled = checkbox.checked = false;
     remember();
-    if (!cancel) start(mode);
+    if (!cancel) start(mode, chosenWord);
   }
-  train.onclick = () => localMode("train");
+  $("voice-word-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const chosen = word.value.trim().normalize("NFC");
+    if (!validWord.test(chosen)) {
+      $("voice-message").textContent = "Escribe una palabra de entre 2 y 24 letras.";
+      return;
+    }
+    word.value = chosen;
+    localMode("train", chosen);
+  });
+  cancelTraining.onclick = () => stop("Calibración cancelada.");
   test.onclick = () => localMode("test");
   forget.onclick = () => {
     settings.enabled = checkbox.checked = false;
     settings.templates = [];
     remember();
-    stop("Patrón borrado. Vuelve a calibrar Upic.");
+    stop("Patrón borrado. Escribe una palabra y pulsa Intro.");
   };
   function stopLocalMode() {
     if (!settings.enabled && (session || connecting)) stop("Escucha desactivada.");
   }
-  $("settings").addEventListener("close", stopLocalMode);
+  $("settings").addEventListener("close", () => {
+    $("voice-key-form").reset();
+    stopLocalMode();
+  });
   $("settings-menu").addEventListener("click", () => {
-    if ($("voice-settings").hidden) stopLocalMode();
+    if ($("voice-settings").hidden) {
+      $("voice-key-form").reset();
+      stopLocalMode();
+    } else refreshKeyStatus();
   });
   buttons();
-  status("off", settings.templates.length ? "Escucha desactivada." : "Pulsa Calibrar Upic para empezar.");
+  status("off", settings.templates.length ? "Escucha desactivada." : "Escribe una palabra y pulsa Intro.");
+
+  function showKeyStatus(result) {
+    const environment = result.source === "environment";
+    $("voice-key").disabled = environment;
+    $("voice-key-save").disabled = environment;
+    $("voice-key-status").textContent = environment ? "Clave configurada mediante OPENAI_API_KEY." :
+      result.available ? "Clave guardada en el panel. Puedes sustituirla aquí." : "No hay una clave configurada.";
+  }
+
+  async function refreshKeyStatus() {
+    try { showKeyStatus(await request("/api/voice")); }
+    catch (error) { $("voice-key-status").textContent = error.message; }
+  }
+
+  $("voice-key-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const input = $("voice-key");
+    const value = input.value.trim();
+    input.value = "";
+    $("voice-key-save").disabled = true;
+    try {
+      showKeyStatus(await request("/api/voice/key", { key: value }));
+    } catch (error) {
+      $("voice-key-save").disabled = input.disabled;
+      $("voice-key-status").textContent = error.message;
+    }
+  });
 
   checkbox.addEventListener("change", () => {
     settings.enabled = checkbox.checked;

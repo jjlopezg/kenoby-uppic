@@ -23,6 +23,7 @@ import voice
 
 
 ROOT = Path(__file__).resolve().parent
+VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 ASSETS = {
     "/": ("index.html", "text/html"),
     "/panel.css": ("panel.css", "text/css"),
@@ -118,8 +119,12 @@ class Panel:
         return json.loads((self.config_dir / ".integration-credentials" / key).read_text(encoding="utf-8"))
 
     def describe_device(self, key):
-        config = self.devices[key]
+        config = self.devices.get(key)
+        if config is None:
+            return None
         result = {field: config[field] for field in ("id", "label", "kind")}
+        if config["kind"] == "camera":
+            return {**result, "viewer": config.get("viewer")}
         try:
             result["on"] = self.power(key)
             result["status"] = "Sin configurar" if result["on"] is None else ""
@@ -136,6 +141,8 @@ class Panel:
                          for item in self.devices.values() if item.get("driver") not in DRIVERS]
             return {"demo": self.demo, "connections": connections, "unmanaged": unmanaged, "plugins": [
                 {"id": plugin.ID, "label": plugin.LABEL, "fields": plugin.FIELDS,
+                 "kind": plugin.KIND,
+                 "connectionLabel": getattr(plugin, "CONNECTION_LABEL", plugin.LABEL),
                  "connectionFields": getattr(plugin, "CONNECTION_FIELDS", None),
                  "help": getattr(plugin, "HELP", ""),
                  "browse": callable(getattr(plugin, "browse", None)),
@@ -173,7 +180,7 @@ class Panel:
         if connection is None:
             return data
         return {**data, **({"host": connection["host"]} if "host" in connection else {}),
-                **connection["secrets"]}
+                **(connection["secrets"] or {})}
 
     def save_connection(self, data):
         plugin_id, label = data.get("plugin"), data.get("label")
@@ -199,7 +206,8 @@ class Panel:
             else:
                 config = json.loads(self.config_path.read_text(encoding="utf-8-sig"))
                 changed = any(data.get(field["id"]) for field in plugin.CONNECTION_FIELDS if secret_field(field))
-                secrets = plugin.credentials(data) if changed or not existing else None
+                parser = getattr(plugin, "credentials", None)
+                secrets = parser(data) if callable(parser) and (changed or not existing) else None
                 self.write_item(config, self.config_path, "integration_connections", item, secrets)
             self.connections[key] = item
         return {key: value for key, value in item.items() if key != "credential_id"}
@@ -216,6 +224,8 @@ class Panel:
         existing = self.devices.get(key, {}) if isinstance(key, str) else {}
         if existing and existing.get("driver") != plugin_id:
             raise ValueError("El dispositivo pertenece a otra integración.")
+        if plugin.KIND == "camera":
+            return {"viewer": device["viewer"], "model": device["model"]}
         if self.demo:
             return {"on": self.demo_power.get(key, False) if isinstance(key, str) else False, "demo": True}
         parser = getattr(plugin, "credentials", None)
@@ -323,6 +333,23 @@ class Panel:
                 self.devices[key] = device
         return self.describe_device(key)
 
+    def remove_camera(self, key):
+        with self.config_lock:
+            if not isinstance(key, str) or self.devices.get(key, {}).get("driver") != "go2rtc":
+                raise ValueError("La cámara no está disponible.")
+            path = self.demo_file if self.demo else self.config_path
+            if path:
+                config = json.loads(path.read_text(encoding="utf-8-sig"))
+                config["devices"] = [device for device in config.get("devices", []) if device["id"] != key]
+                for space in config.get("spaces") or []:
+                    space["cards"] = [card for card in space["cards"] if card != key]
+                self.write_configuration(config, path)
+                if not self.demo and config.get("spaces") is not None:
+                    self.config["spaces"] = config["spaces"]
+            self.devices.pop(key)
+            self.device_locks.pop(key)
+            self.demo_power.pop(key)
+
     def write_item(self, config, path, section, device, secrets=None):
         credential_file = None
         old_key = device.get("credential_id")
@@ -333,7 +360,6 @@ class Panel:
             credential_file = directory / secret_key
             device["credential_id"] = secret_key
             device.pop("token_env", None)
-        temporary = path.with_name(f".config-{uuid4().hex}.tmp")
         try:
             if credential_file is not None:
                 with os.fdopen(os.open(credential_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600),
@@ -344,19 +370,25 @@ class Panel:
                 config[section] = [device if item["id"] == device["id"] else item for item in devices]
             else:
                 devices.append(device)
-            temporary.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            temporary.replace(path)
+            self.write_configuration(config, path)
         except Exception:
             if credential_file is not None:
                 credential_file.unlink(missing_ok=True)
             raise
-        finally:
-            temporary.unlink(missing_ok=True)
         if credential_file is not None and old_key and re.fullmatch(r"[a-f0-9]{32}", old_key):
             try:
                 (credential_file.parent / old_key).unlink(missing_ok=True)
             except OSError:
                 print("No se pudo retirar la credencial anterior.", flush=True)
+
+    @staticmethod
+    def write_configuration(config, path):
+        temporary = path.with_name(f".config-{uuid4().hex}.tmp")
+        try:
+            temporary.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def system_info(self):
         if self.demo:
@@ -428,17 +460,17 @@ class Panel:
         sensors = [self.pool.submit(self.describe_sensor, sensor) for sensor in self.sensors]
         with self.config_lock:
             keys = list(self.devices)
-        devices = list(self.pool.map(self.describe_device, keys))
-        return {"demo": self.demo, "sensors": [sensor.result() for sensor in sensors],
+        devices = [device for device in self.pool.map(self.describe_device, keys) if device is not None]
+        return {"demo": self.demo, "version": VERSION, "sensors": [sensor.result() for sensor in sensors],
                 "devices": devices, "spaces": self.config.get("spaces"),
                 "cameras": [self.describe_camera(camera) for camera in self.config.get("cameras", [])]}
 
-    def voice_command(self, audio, mime):
+    def voice_command(self, audio, mime, *, key=None):
         with self.config_lock:
             devices = {key: item["label"] for key, item in self.devices.items()
                        if item["kind"] in ("light", "plug")}
         sensors = {str(index): sensor["label"] for index, sensor in enumerate(self.sensors)}
-        command = voice.interpret(audio, mime, devices, sensors)
+        command = voice.interpret(audio, mime, devices, sensors, key=key)
         action, target = command.get("action"), command.get("target")
         if action == "ignore":
             return {"action": "ignore"}
@@ -580,7 +612,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/panel":
             return self.reply(200, self.panel.snapshot())
         if path == "/api/voice":
-            return self.reply(200, {"available": bool(voice.api_key())})
+            try:
+                key, source = voice.stored_key(self.panel.config_dir)
+            except OSError:
+                return self.reply(503, {"error": "No se pudo leer la configuración de voz."})
+            return self.reply(200, {"available": bool(key), "source": source})
         if path == "/api/network":
             return self.reply(200, self.panel.network_status())
         if path == "/api/volume":
@@ -598,6 +634,10 @@ class Handler(BaseHTTPRequestHandler):
             if device.get("driver") not in DRIVERS:
                 return self.reply(404, {"error": "Dispositivo de integración no disponible"})
             result = self.panel.describe_device(key)
+            if result is None:
+                return self.reply(404, {"error": "Dispositivo de integración no disponible"})
+            if result["kind"] == "camera":
+                return self.reply(200, {"viewer": result["viewer"], "demo": self.panel.demo})
             if result["on"] is None:
                 return self.reply(502, {"error": "No se pudo consultar el dispositivo"})
             return self.reply(200, {"on": result["on"], "demo": self.panel.demo})
@@ -628,11 +668,17 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError):
             return self.reply(400, {"error": "Solicitud no válida"})
         try:
+            if path == "/api/voice/key":
+                try:
+                    voice.save_key(self.panel.config_dir, data.get("key"))
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
+                return self.reply(200, {"available": True, "source": "settings"})
             if path == "/api/power":
                 key = data.get("id")
                 if not isinstance(key, str) or type(data.get("on")) is not bool:
                     return self.reply(400, {"error": "Dispositivo o estado no válido"})
-                if key not in self.panel.devices:
+                if key not in self.panel.devices or self.panel.devices.get(key, {}).get("kind") == "camera":
                     return self.reply(404, {"error": "Dispositivo no disponible"})
                 on = self.panel.power(key, data["on"])
                 if on is None:
@@ -666,6 +712,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(201, self.panel.add_integration_device(data))
                 except ValueError as error:
                     return self.reply(400, {"error": str(error)})
+            if path == "/api/devices/remove-camera":
+                try:
+                    self.panel.remove_camera(data.get("id"))
+                except ValueError as error:
+                    return self.reply(404, {"error": str(error)})
+                return self.reply(200, {"ok": True})
             if path == "/api/devices/preview":
                 try:
                     return self.reply(200, self.panel.preview_device(data))
@@ -714,8 +766,12 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def receive_voice(self):
-        if not voice.api_key():
-            return self.reply(503, {"error": "Configura OPENAI_API_KEY en el proceso del panel."})
+        try:
+            key, _ = voice.stored_key(self.panel.config_dir)
+        except OSError:
+            return self.reply(503, {"error": "No se pudo leer la configuración de voz."})
+        if not key:
+            return self.reply(503, {"error": "Guarda la clave de OpenAI en Ajustes → Voz."})
         mime = self.headers.get_content_type()
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -727,7 +783,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(409, {"error": "Ya se está procesando una orden de voz."})
         try:
             audio = self.rfile.read(length)
-            return self.reply(200, self.panel.voice_command(audio, mime))
+            return self.reply(200, self.panel.voice_command(audio, mime, key=key))
         except Exception as error:
             print(f"Voz: {type(error).__name__}", flush=True)
             return self.reply(502, {"error": "No se pudo consultar la API de OpenAI."})
@@ -737,6 +793,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version=f"kenoby&uppic {VERSION}")
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
     parser.add_argument("--demo", action="store_true", help="Simular sensores y dispositivos")
     parser.add_argument("--allow-shutdown", action="store_true", help="Permitir apagar el equipo desde el panel")

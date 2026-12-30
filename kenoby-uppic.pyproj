@@ -20,6 +20,7 @@
     <Compile Include="integrations\miot.py" />
     <Compile Include="integrations\tapo.py" />
     <Compile Include="integrations\matter.py" />
+    <Compile Include="integrations\go2rtc.py" />
     <Content Include="index.html" />
     <Content Include="panel.css" />
     <Content Include="panel.js" />
@@ -38,6 +39,8 @@
     <Content Include="tests\multimedia.test.cjs" />
     <Content Include="config.example.json" />
     <Content Include="README.md" />
+    <Content Include="VERSION" />
+    <Content Include="CHANGELOG.md" />
   </ItemGroup>
   <ItemGroup>
     <Folder Include="integrations\" />

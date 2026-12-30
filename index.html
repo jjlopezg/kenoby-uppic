@@ -204,7 +204,10 @@
   <dialog id="settings" aria-labelledby="settings-title">
     <div class="dialog-body">
       <header class="dialog-heading">
-        <h1 id="settings-title">Ajustes</h1>
+        <div class="settings-heading">
+          <h1 id="settings-title">Ajustes</h1>
+          <small id="panel-version" hidden></small>
+        </div>
         <form method="dialog"><button class="quiet" type="submit">Cerrar</button></form>
       </header>
       <nav id="settings-menu" aria-label="Secciones de ajustes">
@@ -212,7 +215,6 @@
         <button type="button" data-section="voice-settings" aria-controls="voice-settings">Voz</button>
         <button type="button" data-section="shortcut-settings" aria-controls="shortcut-settings">Accesos rápidos</button>
         <button type="button" data-section="space-settings" aria-controls="space-settings">Espacios y tarjetas</button>
-        <button type="button" data-section="camera-section" aria-controls="camera-section">Cámaras Xiaomi</button>
         <button type="button" data-section="device-settings" aria-controls="device-settings">Dispositivos</button>
         <button type="button" data-section="integration-settings" aria-controls="integration-settings">Integraciones</button>
         <button type="button" data-section="sensor-settings" aria-controls="sensor-settings">Sensores</button>
@@ -240,16 +242,28 @@
       </section>
       <section id="voice-settings" class="settings-section" aria-label="Hablar con Upic" hidden>
         <div class="field-row">
-          <label class="option"><input id="voice-enabled" type="checkbox"> Activar órdenes con «Upic»</label>
+          <label class="option"><input id="voice-enabled" type="checkbox"> <span id="voice-enabled-label">Activar órdenes de voz</span></label>
           <select id="voice-device" aria-label="Micrófono"></select>
         </div>
+        <form id="voice-word-form" class="clock-form">
+          <label for="voice-word">Palabra de activación</label>
+          <input id="voice-word" type="text" required maxlength="24" autocomplete="off" spellcheck="false"
+            enterkeyhint="done" placeholder="Upic" aria-describedby="voice-word-help">
+          <small id="voice-word-help">Escribe una palabra y pulsa Intro. Después repítela tres veces.</small>
+        </form>
         <div class="field-row">
-          <button id="voice-train" type="button">Calibrar Upic</button>
+          <button id="voice-cancel-training" type="button" class="quiet" hidden>Cancelar</button>
           <button id="voice-test" type="button" class="quiet">Probar</button>
           <button id="voice-forget" type="button" class="quiet">Borrar patrón</button>
         </div>
         <output id="voice-message" aria-live="polite"></output>
-        <p>El patrón se guarda y se prueba en este navegador. Para dar una orden, di «Upic» y espera «Te escucho». El audio posterior se envía a OpenAI, incluso si hay una falsa activación.</p>
+        <p>El patrón se guarda en este navegador. Di la palabra elegida y espera «Te escucho». El audio posterior se envía a OpenAI, incluso si hay una falsa activación.</p>
+        <form id="voice-key-form" class="clock-form">
+          <label for="voice-key">Clave de la API de OpenAI</label>
+          <input id="voice-key" type="password" maxlength="512" autocomplete="new-password" required>
+          <div class="field-row"><button id="voice-key-save" type="submit">Guardar clave</button></div>
+          <output id="voice-key-status" aria-live="polite"></output>
+        </form>
       </section>
       <section class="settings-section" id="shortcut-settings" hidden>
         <form id="shortcut-form" class="camera-settings">
@@ -271,26 +285,6 @@
         </form>
         <output id="shortcut-message" aria-live="polite"></output>
       </section>
-      <section class="settings-section" id="camera-section" hidden>
-        <p>Configura el modelo compatible en go2rtc y pega aquí la URL del visor.</p>
-        <form id="camera-settings" class="camera-settings">
-          <label for="camera-select">Cámara</label>
-          <select id="camera-select"></select>
-          <label for="camera-name">Nombre</label>
-          <input id="camera-name" required maxlength="45" placeholder="Entrada">
-          <label for="camera-model">Modelo Xiaomi</label>
-          <input id="camera-model" maxlength="80" placeholder="Referencia de la etiqueta">
-          <label for="camera-url">URL del visor local</label>
-          <input id="camera-url" type="url" required maxlength="512" placeholder="http://127.0.0.1:1984/stream.html?src=entrada">
-          <div class="field-row">
-            <button type="submit">Guardar cámara</button>
-            <button id="test-camera" class="quiet" type="button">Probar directo</button>
-            <button id="delete-camera" class="quiet" type="button">Eliminar</button>
-          </div>
-        </form>
-        <a href="https://github.com/AlexxIT/go2rtc/blob/master/internal/xiaomi/DEVICES.md" target="_blank" rel="noopener noreferrer">Modelos compatibles con go2rtc</a>
-        <output id="camera-message" aria-live="polite"></output>
-      </section>
       <section class="settings-section" id="wifi-settings" hidden>
         <output id="wifi-status" aria-live="polite"></output>
         <ul id="wifi-networks"></ul>
@@ -303,6 +297,10 @@
         <div id="device-overview">
           <button type="button" id="add-device">Añadir dispositivo</button>
           <ul id="managed-devices" class="integration-devices"></ul>
+          <section id="managed-camera-section" aria-label="Cámaras" hidden>
+            <h2>Cámaras</h2>
+            <ul id="managed-cameras" class="integration-devices"></ul>
+          </section>
         </div>
         <div id="device-find" hidden>
           <h2 tabindex="-1" id="device-find-title">Buscar dispositivo</h2>
@@ -322,7 +320,7 @@
         <output id="device-message" aria-live="polite"></output>
       </section>
       <section class="settings-section" id="integration-settings" aria-label="Integraciones" hidden>
-        <p>Guarda una cuenta Tapo o un controlador Matter para usarlo con varios dispositivos.</p>
+        <p>Guarda conexiones que varios equipos puedan compartir, como un servidor go2rtc, una cuenta Tapo o un controlador Matter.</p>
         <div class="field-row">
           <label for="connection-plugin">Nueva conexión</label>
           <select id="connection-plugin"></select>

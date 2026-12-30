@@ -127,23 +127,25 @@ test("Upic en Chrome con micrófono simulado y AudioWorklet real", { timeout: 50
   await page.tap("#open-settings");
   await page.tap('[data-section="voice-settings"]');
   assert.equal(await page.evaluate(() => micCount), 0);
-  await page.tap("#voice-train");
-  await waitMessage("Di solo");
+  await page.fill("#voice-word", "Taller");
+  await page.locator("#voice-word").press("Enter");
+  await waitMessage("Di solo «Taller»");
   for (const prompt of ["Muestra 1", "Muestra 2", "Patrón guardado"]) {
     await say("wake");
     await waitMessage(prompt);
   }
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("kenoby-uppic-voice-v2")).word), "Taller");
   await page.tap("#voice-test");
   await waitMessage("Prueba local");
   await say("wake");
   await waitMessage("reconocido");
   await page.tap("#voice-test");
   await page.tap("#voice-enabled");
-  await waitMessage("Falta OPENAI_API_KEY");
+  await waitMessage("Falta la clave de OpenAI");
   assert.equal(await page.isChecked("#voice-enabled"), false);
   available = true;
   await page.check("#voice-enabled");
-  await waitMessage("Esperando");
+  await waitMessage("Esperando «Taller»");
   await say("other");
   await page.waitForTimeout(900);
   assert.equal(sent.length, 0);

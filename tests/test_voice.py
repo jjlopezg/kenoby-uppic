@@ -1,6 +1,7 @@
 import http.client
 import json
 import threading
+from tempfile import TemporaryDirectory
 from functools import partial
 from pathlib import Path
 import unittest
@@ -36,9 +37,33 @@ class VoiceTests(unittest.TestCase):
                     self.assertEqual(post(mime="audio/webm")[0], 400)
                     interpret.assert_not_called()
                     self.assertEqual(post(), (200, {**command, "level": 10}))
-                    interpret.assert_called_once_with(b"test", "audio/wav", {}, {})
+                    interpret.assert_called_once_with(b"test", "audio/wav", {}, {}, key="demo")
             finally:
                 server.shutdown()
+
+    def test_api_key_stays_on_server(self):
+        with TemporaryDirectory() as folder, patch.object(voice, "api_key", return_value=""):
+            directory = Path(folder)
+            panel = Panel({"devices": [], "sensors": []}, directory, True)
+            self.addCleanup(panel.pool.shutdown)
+            with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, panel=panel)) as server:
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                origin = f"http://127.0.0.1:{server.server_port}"
+                key = "sk-test-0123456789"
+                conn = http.client.HTTPConnection(*server.server_address, timeout=3)
+                try:
+                    body = json.dumps({"key": key}).encode()
+                    conn.request("POST", "/api/voice/key", body,
+                                 {"Origin": origin, "Content-Type": "application/json"})
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.loads(response.read()), {"available": True, "source": "settings"})
+                    conn.request("GET", "/api/voice")
+                    self.assertEqual(json.loads(conn.getresponse().read()), {"available": True, "source": "settings"})
+                    self.assertEqual(voice.stored_key(directory), (key, "settings"))
+                finally:
+                    conn.close()
+                    server.shutdown()
 
     def test_empty_command_is_ignored(self):
         with patch.object(voice, "transcribe", return_value=" "), patch.object(voice, "openai") as api:

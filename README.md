@@ -1,5 +1,7 @@
 # kenoby&uppic
 
+La versión aparece junto al título de **Ajustes** y se puede consultar con `python panel.py --version`. El número está en [VERSION](VERSION). El [historial](CHANGELOG.md) resume cada versión numerada.
+
 Panel táctil de 800 × 480 para la Raspberry Pi del taller.
 
 ## Probarlo en el ordenador
@@ -24,10 +26,10 @@ Toca el reloj para abrir **Alarmas** y **Calendario**. Puedes guardar alarmas de
 
 ## Control por voz con Upic
 
-1. Conecta un **micrófono USB** y abre el panel en Chromium desde `http://127.0.0.1:8765`. En **Inicio → Ajustes → Voz**, pulsa **Calibrar Upic** y permite el uso del micrófono. Si hay varias entradas, selecciona la que quieras usar antes de calibrar.
-2. En un lugar tranquilo, di solo «Upic» tres veces. Espera al aviso en pantalla entre repeticiones. **Probar** comprueba la detección en el navegador sin ejecutar órdenes. Pulsa **Terminar prueba** al acabar. Puedes calibrar y probar sin conexión y sin clave.
-3. Para ejecutar órdenes, define `OPENAI_API_KEY` en el entorno del proceso que ejecuta `panel.py` y reinícialo. Si usas un servicio, guarda la variable en un archivo privado accesible solo por la cuenta del servicio. Marca **Activar órdenes con «Upic»**. Al volver a calibrar o probar tendrás que marcarla de nuevo.
-4. Di **«Upic»**, haz una pausa y espera a ver **«Te escucho»**. Tienes cinco segundos para empezar a hablar. Di una sola orden de hasta ocho segundos. El panel muestra la respuesta y la lee en voz alta si el navegador dispone de síntesis de voz. Repite «Upic» para cada nueva orden.
+1. Conecta un **micrófono USB** y abre el panel en Chromium desde `http://127.0.0.1:8765`. En **Inicio → Ajustes → Voz**, escribe la palabra de activación que quieras, por ejemplo «Upic», y pulsa Intro. Concede acceso al micrófono. Si hay varias entradas, selecciona la que quieras usar antes de calibrar.
+2. En un lugar tranquilo, repite la palabra tres veces. Espera al aviso en pantalla entre repeticiones. **Probar** comprueba la detección en el navegador sin ejecutar órdenes. Pulsa **Terminar prueba** al acabar. Puedes calibrar y probar sin conexión y sin clave.
+3. En **Ajustes → Voz → Clave de la API de OpenAI**, introduce tu clave y pulsa **Guardar clave**. El servidor la guarda en `.integration-credentials/openai-key` junto a la configuración local. Si el proceso tiene `OPENAI_API_KEY`, esa variable tiene prioridad. Marca **Activar órdenes** junto a la palabra elegida. Al volver a calibrar o probar tendrás que marcarla de nuevo.
+4. Di la palabra elegida, haz una pausa y espera a ver **«Te escucho»**. Tienes cinco segundos para empezar a hablar. Di una sola orden de hasta ocho segundos. El panel muestra la respuesta y la lee en voz alta si el navegador dispone de síntesis de voz. Repite la palabra de activación para cada orden nueva.
 
 | Función | Ejemplos tras «Te escucho» |
 | --- | --- |
@@ -38,9 +40,9 @@ Toca el reloj para abrir **Alarmas** y **Calendario**. Puedes guardar alarmas de
 
 La radio también admite favoritos por nombre. El volumen cambia de diez en diez si no indicas la cantidad. Usa la salida general de la Pi si está disponible y, en la demo o sin mezclador, solo afecta a la radio y a los archivos locales. El calendario usa la fecha del equipo que ejecuta el panel y guarda las citas en el navegador. Para borrar una cita debe haber una única coincidencia y confirmarás el borrado en pantalla.
 
-**Privacidad y límites.** El navegador compara el sonido con tres patrones acústicos de tu voz. Guarda esos patrones en este perfil, sin conservar grabaciones. El ruido o una palabra parecida pueden causar errores de detección. El reconocimiento de «Upic» no identifica al hablante. Prueba en el entorno habitual y vuelve a calibrar si cambias de micrófono. **Borrar patrón** elimina las muestras y desactiva la escucha.
+**Privacidad y límites.** El navegador compara el sonido con tres patrones acústicos de tu voz. Guarda esos patrones en este perfil, sin conservar grabaciones. El ruido o una palabra parecida pueden causar errores de detección. La detección no identifica al hablante. Prueba en el entorno habitual y vuelve a calibrar si cambias de micrófono. **Borrar patrón** elimina las muestras y desactiva la escucha.
 
-Solo tras detectar «Upic» con las órdenes activadas, el panel envía el siguiente fragmento a OpenAI para transcribirlo. Esto también puede ocurrir tras una falsa activación. Para interpretar la orden se envían la transcripción, la fecha y los identificadores y nombres de dispositivos y sensores. La lista de citas y los enlaces de emisoras permanecen en el panel. Para dejar de escuchar, desmarca la casilla o desconecta el micrófono. Si usas un interruptor USB, comprueba que la entrada desaparece al apagarlo. El panel solo intenta recuperar el micrófono seleccionado.
+Solo tras detectar la palabra de activación con las órdenes activadas, el panel envía el siguiente fragmento a OpenAI para transcribirlo. Esto también puede ocurrir tras una falsa activación. Para interpretar la orden se envían la transcripción, la fecha y los identificadores y nombres de dispositivos y sensores. La lista de citas y los enlaces de emisoras permanecen en el panel. Para dejar de escuchar, desmarca la casilla o desconecta el micrófono. Si usas un interruptor USB, comprueba que la entrada desaparece al apagarlo. El panel solo intenta recuperar el micrófono seleccionado.
 
 ## Multimedia
 
@@ -85,10 +87,10 @@ Copia `config.example.json` a `config.json` y adapta `devices`, `sensors` y los 
 - **Yeelight por LAN.** Activa Control LAN en un modelo compatible e instala `yeelight` en el entorno de Python. Desde **Ajustes → Dispositivos**, busca la luz o introduce su IPv4 local y prueba la conexión. El panel guarda la entrada en `config.json`. También puedes configurar manualmente `"driver": "yeelight"` y `"host": "IP_DEL_DISPOSITIVO"`. Si copias el ejemplo, asigna la IP a la entrada `luz-salon` o retira esa entrada de muestra.
 
 - **Xiaomi MIoT.** En **Ajustes → Dispositivos → Añadir dispositivo → Buscar en la red**, selecciona el equipo Xiaomi miIO encontrado o introduce su IP en el alta manual. La búsqueda muestra la IP. Para **Consultar modelo**, instala `python-miio` e introduce el token del dispositivo. Después elige el tipo de tarjeta e indica el SIID y el PIID de la propiedad de encendido en **Configuración avanzada**. Los tokens se guardan en `.integration-credentials` junto a `config.json`, con permisos restrictivos en Linux. Incluye ese directorio en tus copias de seguridad privadas. Las configuraciones existentes con `token_env` siguen funcionando.
-- **Cámaras Xiaomi.** Comprueba la referencia en la lista de [modelos compatibles de go2rtc](https://github.com/AlexxIT/go2rtc/blob/master/internal/xiaomi/DEVICES.md). Configura la cámara en go2rtc siguiendo su [documentación](https://github.com/AlexxIT/go2rtc/blob/master/internal/xiaomi/README.md). En **Ajustes → Cámaras Xiaomi**, guarda el nombre, el modelo y la URL HTTP del visor, por ejemplo `http://127.0.0.1:1984/stream.html?src=entrada` si go2rtc se ejecuta en la misma Pi. El panel carga el visor al tocar la tarjeta y deja de cargarlo al cerrarla. Introduce las credenciales de Xiaomi en go2rtc.
+- **Cámaras por go2rtc.** Si usas una cámara Xiaomi, comprueba los [modelos compatibles](https://github.com/AlexxIT/go2rtc/blob/master/internal/xiaomi/DEVICES.md) y configura primero la fuente y las credenciales en go2rtc. En **Ajustes → Integraciones**, guarda una vez la URL base del servidor, por ejemplo `http://127.0.0.1:1984` si se ejecuta en la misma Pi. En **Ajustes → Dispositivos → Añadir dispositivo**, elige **Cámara · go2rtc**, selecciona el servidor y escribe el nombre de la fuente. También puedes usar la URL completa de un visor HTTP(S). Pulsa **Probar visor** y elige un espacio. Al cerrar el directo, el panel descarga el visor. Las cámaras guardadas anteriormente aparecen en la misma lista y conservan sus identificadores y tarjetas.
 - **Wi-Fi.** **Ajustes → Wi-Fi** muestra las redes que devuelve NetworkManager. **Gestionar Wi-Fi** abre el editor del escritorio. El comando predeterminado es `nm-connection-editor` y se puede ajustar en `apps.wifi`.
 
-Los controladores de integración se registran en `integrations/__init__.py`. Cada módulo describe el tipo de tarjeta y los campos de alta, valida los datos y expone la operación `power(config, on=None)`. El panel mantiene la simulación y el catálogo de tarjetas.
+Los plugins de integración se registran en `integrations/__init__.py`. Cada módulo describe el tipo de tarjeta y los campos de alta y valida sus datos. Los plugins de luces y enchufes exponen `power(config, on=None)`. Un plugin de cámara devuelve el visor que carga el navegador. Los plugins con una conexión compartida declaran sus campos aparte. El panel mantiene el catálogo y usa el mismo asistente para configurar y probar los dispositivos.
 
 **Ajustes → Dispositivos → Añadir dispositivo → Buscar en la red** ejecuta el descubrimiento de los plugins compatibles. Selecciona un resultado, prueba su conexión y elige el espacio antes de guardar. El método opcional `discover(demo)` de cada plugin devuelve resultados con dirección, nombre y modelo. Al editar un dispositivo se conserva su identificador y la tarjeta permanece en los espacios guardados.
 

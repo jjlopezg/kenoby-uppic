@@ -133,6 +133,8 @@ dialog::backdrop { background: #020711b8; }
 .dialog-body { padding: 17px; }
 .dialog-heading, .field-row { display: flex; gap: 8px; align-items: center; }
 .dialog-heading { justify-content: space-between; }
+.settings-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+#panel-version { color: var(--muted); font-size: 12px; }
 #settings-menu { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
 #settings-menu button { background: #24354b; }
 #settings-menu button[aria-pressed="true"] { background: #245c98; box-shadow: inset 0 -2px var(--blue); }

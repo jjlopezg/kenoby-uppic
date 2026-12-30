@@ -95,6 +95,7 @@ test("Spotify Premium con autorización y reproductor simulados", { timeout: 450
     await page.tap("#open-media");
     await page.tap('[data-id="spotify"]');
     await page.tap("#spotify-premium");
+    await page.waitForFunction(expected => document.querySelector("#redirect")?.value === expected, redirect);
     assert.equal(await page.inputValue("#redirect"), redirect);
     await page.fill("#client", client);
     await page.tap("#connect");
