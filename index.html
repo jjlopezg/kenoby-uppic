@@ -263,29 +263,37 @@
       <output id="settings-message" aria-live="polite"></output>
       </section>
       <section id="voice-settings" class="settings-section" aria-label="Hablar con Upic" hidden>
-        <div class="field-row">
-          <label class="option"><input id="voice-enabled" type="checkbox"> <span id="voice-enabled-label">Activar órdenes de voz</span></label>
-          <select id="voice-device" aria-label="Micrófono"></select>
-        </div>
-        <form id="voice-word-form" class="clock-form">
-          <label for="voice-word">Palabra de activación</label>
-          <input id="voice-word" type="text" required maxlength="24" autocomplete="off" spellcheck="false"
-            enterkeyhint="done" placeholder="Upic" aria-describedby="voice-word-help">
-          <small id="voice-word-help">Escribe una palabra y pulsa Intro. Después repítela tres veces.</small>
-        </form>
-        <div class="field-row">
-          <button id="voice-cancel-training" type="button" class="quiet" hidden>Cancelar</button>
-          <button id="voice-test" type="button" class="quiet">Probar</button>
-          <button id="voice-forget" type="button" class="quiet">Borrar patrón</button>
-        </div>
-        <output id="voice-message" aria-live="polite"></output>
-        <p>El patrón se guarda en este navegador. Di la palabra elegida y espera «Te escucho». El audio posterior se envía a OpenAI, incluso si hay una falsa activación.</p>
-        <form id="voice-key-form" class="clock-form">
-          <label for="voice-key">Clave de la API de OpenAI</label>
-          <input id="voice-key" type="password" maxlength="512" autocomplete="new-password" required>
-          <div class="field-row"><button id="voice-key-save" type="submit">Guardar clave</button></div>
-          <output id="voice-key-status" aria-live="polite"></output>
-        </form>
+        <fieldset class="voice-group">
+          <legend>Micrófono y activación</legend>
+          <form id="voice-word-form" class="voice-form">
+            <label for="voice-device">Micrófono</label>
+            <select id="voice-device"></select>
+            <label for="voice-word">Palabra de activación</label>
+            <input id="voice-word" type="text" required maxlength="24" autocomplete="off" spellcheck="false"
+              enterkeyhint="done" aria-describedby="voice-word-help">
+            <small id="voice-word-help">Al iniciar la calibración, permite el micrófono en el navegador y repite la palabra tres veces.</small>
+            <div class="field-row">
+              <button id="voice-start-training" type="submit">Activar micrófono y calibrar</button>
+              <button id="voice-cancel-training" type="button" class="quiet" hidden>Cancelar</button>
+              <button id="voice-test" type="button" class="quiet">Probar palabra</button>
+              <button id="voice-forget" type="button" class="quiet">Borrar patrón</button>
+            </div>
+          </form>
+          <output id="voice-message" aria-live="polite"></output>
+        </fieldset>
+        <fieldset class="voice-group">
+          <legend>Órdenes de voz</legend>
+          <form id="voice-key-form" class="voice-form">
+            <label for="voice-key">Clave de la API de OpenAI</label>
+            <input id="voice-key" type="password" maxlength="512" autocomplete="new-password" required>
+            <div class="field-row"><button id="voice-key-save" type="submit">Guardar clave</button></div>
+            <output id="voice-key-status" aria-live="polite"></output>
+          </form>
+          <label class="option"><input id="voice-enabled" type="checkbox" aria-describedby="voice-orders-help">
+            <span id="voice-enabled-label">Activar órdenes de voz</span></label>
+          <small id="voice-orders-help"></small>
+          <p>Cuando detecta la palabra de activación, el panel envía el audio posterior a OpenAI, incluso si la activación fue accidental.</p>
+        </fieldset>
       </section>
       <section class="settings-section" id="shortcut-settings" hidden>
         <form id="shortcut-form" class="camera-settings">
@@ -318,11 +326,7 @@
       <section class="settings-section" id="device-settings" aria-label="Dispositivos" hidden>
         <div id="device-overview">
           <button type="button" id="add-device">Añadir dispositivo</button>
-          <ul id="managed-devices" class="integration-devices"></ul>
-          <section id="managed-camera-section" aria-label="Cámaras" hidden>
-            <h2>Cámaras</h2>
-            <ul id="managed-cameras" class="integration-devices"></ul>
-          </section>
+          <ul id="managed-devices" class="device-list" role="list"></ul>
         </div>
         <div id="device-find" hidden>
           <h2 tabindex="-1" id="device-find-title">Buscar dispositivo</h2>

@@ -6,6 +6,7 @@
   const checkbox = $("voice-enabled");
   const selector = $("voice-device");
   const word = $("voice-word");
+  const train = $("voice-start-training");
   const cancelTraining = $("voice-cancel-training");
   const test = $("voice-test");
   const forget = $("voice-forget");
@@ -20,8 +21,10 @@
   let session;
   let attempt = 0;
   let connecting = false;
+  let activeMode = "";
+  let keyAvailable;
   checkbox.checked = Boolean(settings.enabled);
-  word.value = settings.templates.length ? settings.word : "";
+  word.value = settings.word;
 
   function remember() {
     try { localStorage.setItem(key, JSON.stringify(settings)); }
@@ -29,14 +32,21 @@
   }
 
   function buttons(mode) {
+    activeMode = mode;
     cancelTraining.hidden = mode !== "train";
+    train.hidden = mode === "train";
+    train.disabled = Boolean(mode);
     $("voice-enabled-label").textContent = settings.templates.length ?
       "Activar órdenes con «" + settings.word + "»" : "Activar órdenes de voz";
-    test.textContent = mode === "test" ? "Terminar prueba" : "Probar";
+    test.textContent = mode === "test" ? "Terminar prueba" : "Probar palabra";
     const calibrated = settings.templates.length === 3;
-    checkbox.disabled = !calibrated || Boolean(mode);
+    checkbox.disabled = Boolean(mode) || (!checkbox.checked && (!calibrated || keyAvailable !== true));
+    $("voice-orders-help").textContent = !calibrated ? "Calibra la palabra para habilitar las órdenes." :
+      keyAvailable === false ? "Guarda una clave de OpenAI para habilitar las órdenes." :
+        keyAvailable === undefined ? "Comprobando la clave de OpenAI…" : "";
     test.disabled = !calibrated || mode === "train";
     word.disabled = Boolean(mode);
+    selector.disabled = Boolean(mode);
     forget.disabled = !calibrated || Boolean(mode);
   }
 
@@ -58,7 +68,7 @@
     if (settings.device && !microphones.some(device => device.deviceId === settings.device)) {
       options.push(new Option("Micrófono seleccionado (desconectado)", settings.device));
     }
-    selector.replaceChildren(new Option("Seleccionar micrófono", ""), ...options);
+    selector.replaceChildren(new Option("Micrófono predeterminado", ""), ...options);
     selector.value = settings.device;
     return microphones;
   }
@@ -216,7 +226,7 @@
       const chosen = inputs.find(device => device.deviceId === id) ??
         inputs.find(device => device.label === track.label);
       if (!chosen || (settings.device && chosen.deviceId !== settings.device)) {
-        throw new Error("Selecciona el micrófono USB en Ajustes.");
+        throw new Error("Selecciona un micrófono disponible y vuelve a intentarlo.");
       }
       settings.device = chosen.deviceId;
       remember();
@@ -249,7 +259,7 @@
       refreshStatus();
     } catch (error) {
       if (token === attempt) {
-        const detail = error.name === "NotAllowedError" ? "permiso de micrófono denegado" :
+        const detail = error.name === "NotAllowedError" ? "El navegador no ha permitido el micrófono. Revisa el permiso del sitio y vuelve a calibrar." :
           ["NotFoundError", "OverconstrainedError"].includes(error.name) ? "micrófono desconectado" : error.message;
         stop(detail || "micrófono no disponible");
       }
@@ -300,9 +310,11 @@
     } else refreshKeyStatus();
   });
   buttons();
-  status("off", settings.templates.length ? "Escucha desactivada." : "Escribe una palabra y pulsa Intro.");
+  status("off", settings.templates.length ? "Escucha desactivada." : "Micrófono apagado.");
 
   function showKeyStatus(result) {
+    keyAvailable = result.available;
+    buttons(activeMode);
     const environment = result.source === "environment";
     $("voice-key").disabled = environment;
     $("voice-key-save").disabled = environment;
@@ -312,7 +324,11 @@
 
   async function refreshKeyStatus() {
     try { showKeyStatus(await request("/api/voice")); }
-    catch (error) { $("voice-key-status").textContent = error.message; }
+    catch (error) {
+      keyAvailable = false;
+      buttons(activeMode);
+      $("voice-key-status").textContent = error.message;
+    }
   }
 
   $("voice-key-form").addEventListener("submit", async event => {
@@ -336,7 +352,6 @@
     else stop("apagado");
   });
   selector.addEventListener("change", () => {
-    if (!selector.value) return;
     settings.device = selector.value;
     remember();
     stop("micrófono cambiado");

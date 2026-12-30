@@ -21,7 +21,6 @@
     <Compile Include="integrations\tapo.py" />
     <Compile Include="integrations\matter.py" />
     <Compile Include="integrations\go2rtc.py" />
-    <Compile Include="integrations\xiaomi_home.py" />
     <Compile Include="integrations\home_assistant.py" />
     <Content Include="index.html" />
     <Content Include="panel.css" />

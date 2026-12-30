@@ -14,7 +14,6 @@ ID = "miot"
 LABEL = "Xiaomi · IP y token"
 KIND = "device"
 HELP = "Introduce la IP y el token miIO y pulsa Consultar modelo. Si el modelo está publicado, el panel busca sus controles de encendido."
-ALTERNATE = {"id": "xiaomi_home", "label": "Usar cuenta Xiaomi Home"}
 DOCUMENTATION = {"label": "Cómo obtener el token miIO",
                  "url": "https://www.home-assistant.io/integrations/xiaomi_miio/#retrieving-the-access-token"}
 SPEC_ROOT = "https://miot-spec.org/miot-spec-v2"

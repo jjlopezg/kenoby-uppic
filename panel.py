@@ -52,6 +52,10 @@ def secret_field(field):
     return field.get("secret") or field.get("type") == "password"
 
 
+def replacement_driver(device):
+    return miot.ID if device.get("driver") == "xiaomi_home" else None
+
+
 def default_browser():
     for name in ("chromium", "chromium-browser", "google-chrome", "msedge", "chrome"):
         path = shutil.which(name)
@@ -80,11 +84,24 @@ class Panel:
         self.discovery_lock = Lock()
         self.voice_lock = Lock()
         self.devices = {device["id"]: device for device in config["devices"]}
+        self.cameras = {camera["id"]: camera for camera in config.get("cameras", [])}
         self.connections = {item["id"]: item for item in config.get("integration_connections", [])}
         self.demo_file = config_dir / ".demo-integrations.json" if demo and config_path else None
         if self.demo_file and self.demo_file.is_file():
             saved = json.loads(self.demo_file.read_text(encoding="utf-8"))
             self.devices.update((item["id"], item) for item in saved.get("devices", []))
+            self.cameras.update((item["id"], item) for item in saved.get("cameras", []))
+            removed = set(saved.get("removed_devices", []))
+            for key in removed:
+                if key.startswith("camera:"):
+                    self.cameras.pop(key[len("camera:"):], None)
+                else:
+                    self.devices.pop(key, None)
+            if config.get("spaces") is not None:
+                self.config = {**config, "spaces": [
+                    {**space, "cards": [card for card in space["cards"] if card not in removed]}
+                    for space in config["spaces"]
+                ]}
             self.connections.update((item["id"], item) for item in saved.get("integration_connections", []))
         self.sensors = [sensor for sensor in config["sensors"]
                         if demo or not sensor.get("demo_only")]
@@ -94,8 +111,13 @@ class Panel:
         self.pool = ThreadPoolExecutor(max_workers=8)
 
     def power(self, key, on=None):
-        with self.device_locks[key]:
-            device = self.devices[key]
+        lock = self.device_locks.get(key)
+        if lock is None:
+            return None
+        with lock:
+            device = self.devices.get(key)
+            if device is None:
+                return None
             if self.demo:
                 if on is not None:
                     self.demo_power[key] = on
@@ -140,10 +162,14 @@ class Panel:
                            for item in self.connections.values()]
             providers = [{"id": provider.ID, "label": getattr(provider, "CONNECTION_LABEL", provider.LABEL),
                           "fields": provider.CONNECTION_FIELDS} for provider in CONNECTION_PROVIDERS.values()]
-            unmanaged = [{"id": item["id"], "label": item["label"]}
+            unmanaged = [{"id": item["id"], "label": item["label"], "kind": item["kind"],
+                          "replacementDriver": replacement_driver(item),
+                          **({"viewer": self.describe_camera(item)["viewer"]} if item["kind"] == "camera" else {})}
                          for item in self.devices.values() if item.get("driver") not in DRIVERS]
             return {"demo": self.demo, "connections": connections, "connectionProviders": providers,
-                    "unmanaged": unmanaged, "plugins": [
+                    "unmanaged": unmanaged,
+                    "cameras": [self.describe_camera(camera) for camera in self.cameras.values()],
+                    "plugins": [
                 {"id": plugin.ID, "label": plugin.LABEL, "fields": plugin.FIELDS,
                  "kind": plugin.KIND,
                  "connectionDriver": plugin_connection_id(plugin),
@@ -151,9 +177,11 @@ class Panel:
                  "documentation": getattr(plugin, "DOCUMENTATION", None),
                  "help": getattr(plugin, "HELP", ""),
                  "browse": callable(getattr(plugin, "browse", None)),
+                 "view": plugin.KIND == "camera",
                  "identify": callable(getattr(plugin, "identify", None)),
                  "discovery": callable(getattr(plugin, "discover", None)), "devices": [
-                    {"id": key, "label": device["label"], "connection_id": device.get("connection_id"),
+                    {"id": key, "label": device["label"], "kind": device["kind"],
+                     "connection_id": device.get("connection_id"),
                      **{field["id"]: device.get(field["id"]) for field in plugin.FIELDS
                         if not secret_field(field)}}
                     for key, device in self.devices.items() if device.get("driver") == plugin.ID
@@ -228,7 +256,8 @@ class Panel:
         device = plugin.device_config(settings, self.demo)
         key = data.get("id")
         existing = self.devices.get(key, {}) if isinstance(key, str) else {}
-        if existing and existing.get("driver") != plugin_id:
+        replacing = replacement_driver(existing) == plugin_id
+        if existing and existing.get("driver") != plugin_id and not replacing:
             raise ValueError("El dispositivo pertenece a otra integración.")
         if plugin.KIND == "camera":
             return {"viewer": device["viewer"], "model": device["model"]}
@@ -241,7 +270,7 @@ class Panel:
             changed = any(data.get(field["id"]) for field in plugin.FIELDS if secret_field(field))
             if connection:
                 secrets = connection["secrets"]
-            elif changed or not existing or existing.get("host") != device.get("host"):
+            elif changed or not existing or replacing or existing.get("host") != device.get("host"):
                 secrets = parser(data)
             else:
                 secrets = self.device_credentials(existing)
@@ -295,7 +324,8 @@ class Panel:
         fingerprint = identity(device)
         with self.config_lock:
             existing = self.devices.get(key)
-            if existing_id and (existing is None or existing.get("driver") != plugin_id):
+            replacing = replacement_driver(existing or {}) == plugin_id
+            if existing_id and (existing is None or (existing.get("driver") != plugin_id and not replacing)):
                 raise ValueError("El dispositivo ya no está disponible.")
             if fingerprint and any(
                 item["id"] != key and item.get("driver") == plugin_id and identity(item) == fingerprint
@@ -311,7 +341,8 @@ class Panel:
                 stored = next((item for item in config["devices"] if item["id"] == key), None)
                 if existing and stored is None:
                     raise ValueError("El dispositivo ya no figura en config.json.")
-                device = {**(stored or {}), **device}
+                if not replacing:
+                    device = {**(stored or {}), **device}
                 credential_parser = getattr(plugin, "credentials", None)
                 fields = [field["id"] for field in plugin.FIELDS if secret_field(field)]
                 changed = any(data.get(field) for field in fields)
@@ -339,22 +370,52 @@ class Panel:
                 self.devices[key] = device
         return self.describe_device(key)
 
-    def remove_camera(self, key):
+    def update_saved_device(self, key, label=None, *, remove=False):
+        if not isinstance(key, str):
+            raise ValueError("Dispositivo no disponible.")
+        if not remove and (not isinstance(label, str) or not 1 <= len(label.strip()) <= 45):
+            raise ValueError("El nombre debe tener entre 1 y 45 caracteres.")
+        section = "cameras" if key.startswith("camera:") else "devices"
+        items = self.cameras if section == "cameras" else self.devices
+        item_id = key[len("camera:"):] if section == "cameras" else key
         with self.config_lock:
-            if not isinstance(key, str) or self.devices.get(key, {}).get("driver") != "go2rtc":
-                raise ValueError("La cámara no está disponible.")
+            item = items.get(item_id)
+            if item is None:
+                raise ValueError("Dispositivo no disponible.")
+            if not remove:
+                updated = {**item, "label": label.strip()}
+                if self.demo:
+                    self.save_demo(section, updated)
+                elif self.config_path:
+                    config = json.loads(self.config_path.read_text(encoding="utf-8-sig"))
+                    self.write_item(config, self.config_path, section, updated)
+                items[item_id] = updated
+                return
+
             path = self.demo_file if self.demo else self.config_path
             if path:
-                config = json.loads(path.read_text(encoding="utf-8-sig"))
-                config["devices"] = [device for device in config.get("devices", []) if device["id"] != key]
+                config = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
+                config[section] = [entry for entry in config.get(section, []) if entry["id"] != item_id]
+                if self.demo:
+                    config.setdefault("removed_devices", []).append(key)
                 for space in config.get("spaces") or []:
                     space["cards"] = [card for card in space["cards"] if card != key]
                 self.write_configuration(config, path)
-                if not self.demo and config.get("spaces") is not None:
-                    self.config["spaces"] = config["spaces"]
-            self.devices.pop(key)
-            self.device_locks.pop(key)
-            self.demo_power.pop(key)
+            if section == "devices":
+                with self.device_locks[item_id]:
+                    items.pop(item_id)
+                    self.device_locks.pop(item_id)
+                    self.demo_power.pop(item_id)
+            else:
+                items.pop(item_id)
+            if self.config.get("spaces") is not None:
+                self.config["spaces"] = [{**space, "cards": [card for card in space["cards"] if card != key]}
+                                         for space in self.config["spaces"]]
+
+    def remove_camera(self, key):
+        if not isinstance(key, str) or self.devices.get(key, {}).get("driver") != "go2rtc":
+            raise ValueError("La cámara no está disponible.")
+        self.update_saved_device(key, remove=True)
 
     def write_item(self, config, path, section, device, secrets=None):
         credential_file = None
@@ -466,10 +527,12 @@ class Panel:
         sensors = [self.pool.submit(self.describe_sensor, sensor) for sensor in self.sensors]
         with self.config_lock:
             keys = list(self.devices)
+            cameras = list(self.cameras.values())
+            spaces = self.config.get("spaces")
         devices = [device for device in self.pool.map(self.describe_device, keys) if device is not None]
         return {"demo": self.demo, "version": VERSION, "sensors": [sensor.result() for sensor in sensors],
-                "devices": devices, "spaces": self.config.get("spaces"),
-                "cameras": [self.describe_camera(camera) for camera in self.config.get("cameras", [])]}
+                "devices": devices, "spaces": spaces,
+                "cameras": [self.describe_camera(camera) for camera in cameras]}
 
     def voice_command(self, audio, mime, *, key=None):
         with self.config_lock:
@@ -500,7 +563,7 @@ class Panel:
 
     @staticmethod
     def describe_camera(camera):
-        source = urlsplit(camera.get("viewer", ""))
+        source = urlsplit(camera.get("viewer") or "")
         usable = (source.scheme in ("http", "https") and bool(source.hostname)
                   and source.username is None and source.password is None)
         return {"id": camera["id"], "label": camera["label"],
@@ -637,7 +700,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/integrations/test":
             key = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
             device = self.panel.devices.get(key, {})
-            if device.get("driver") not in DRIVERS:
+            if not device or (not self.panel.demo and device.get("driver") not in DRIVERS):
                 return self.reply(404, {"error": "Dispositivo de integración no disponible"})
             result = self.panel.describe_device(key)
             if result is None:
@@ -723,6 +786,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.panel.remove_camera(data.get("id"))
                 except ValueError as error:
                     return self.reply(404, {"error": str(error)})
+                return self.reply(200, {"ok": True})
+            if path in ("/api/devices/rename", "/api/devices/remove"):
+                try:
+                    self.panel.update_saved_device(data.get("id"), data.get("label"),
+                                                   remove=path.endswith("/remove"))
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
                 return self.reply(200, {"ok": True})
             if path == "/api/devices/preview":
                 try:

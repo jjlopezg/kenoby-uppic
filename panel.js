@@ -5,7 +5,7 @@ const storageKey = "kenoby-uppic-layout-v1";
 const small = matchMedia("(max-width: 600px)");
 const catalog = new Map();
 const pending = new Set();
-const removedCameraIds = new Set();
+const removedDeviceIds = new Set();
 let configuredCameras = new Map();
 const shortcutTargets = {
   ictest: ["ICTest", "lab"],
@@ -304,11 +304,11 @@ async function refresh() {
     versionLabel.hidden = typeof result.version !== "string";
     if (!versionLabel.hidden) versionLabel.textContent = "v" + result.version;
     for (const device of result.devices) {
-      if (!inFlight.has(device.id) && !pending.has(device.id) && !removedCameraIds.has(device.id)) {
+      if (!inFlight.has(device.id) && !pending.has(device.id) && !removedDeviceIds.has(device.id)) {
         catalog.set(device.id, device);
       }
     }
-    configuredCameras = new Map(result.cameras.map(camera => [
+    configuredCameras = new Map(result.cameras.filter(camera => !removedDeviceIds.has(`camera:${camera.id}`)).map(camera => [
       `camera:${camera.id}`, { ...camera, id: `camera:${camera.id}`, kind: "camera" },
     ]));
     for (const [id, camera] of configuredCameras) catalog.set(id, camera);
@@ -524,23 +524,25 @@ function showDeviceStep(step, editing = false) {
   }
 }
 
-async function testSavedDevice(device, control) {
+async function testSavedDevice(device, control, result) {
   control.disabled = true;
   try {
     const { on, demo } = await request("/api/integrations/test?id=" + encodeURIComponent(device.id));
-    $("device-message").textContent = device.label + ": " + (on ? "encendido" : "apagado") +
+    result.textContent = device.label + ": " + (on ? "encendido" : "apagado") +
       (demo ? " (simulación)." : ".");
   } catch (error) {
-    $("device-message").textContent = error.message;
+    result.textContent = error.message;
   } finally {
     control.disabled = false;
   }
 }
 
-function connectDevice(plugin, device = {}, editing = false) {
+function connectDevice(plugin, device = {}, editing = false, goBack) {
   const { demo, connections } = integrationState;
   const camera = plugin.kind === "camera";
+  const requireTest = !editing || device.replacementDriver === plugin.id;
   showDeviceStep("connect", editing);
+  if (goBack) setSettingsBack("Volver a la ficha del dispositivo", goBack);
   const section = $("device-connect");
   const heading = node("h2", "", (editing ? "Editar " : "Conectar con ") + plugin.label);
   const form = node("form", "camera-settings");
@@ -601,7 +603,7 @@ function connectDevice(plugin, device = {}, editing = false) {
   const status = text => { result.textContent = text; };
   const submit = node("button", "", editing ? "Guardar cambios" : "Guardar dispositivo");
   submit.type = "submit";
-  submit.disabled = !editing;
+  submit.disabled = requireTest;
   const actions = node("div", "field-row");
   function payload() {
     const data = Object.fromEntries(new FormData(form));
@@ -615,7 +617,7 @@ function connectDevice(plugin, device = {}, editing = false) {
         Boolean(selected && (secret || (key === "host" && selected.host)));
       wrapper.hidden = covered;
       control.disabled = covered || Boolean(demo && field.realOnly);
-      control.required = !control.disabled && !field.optional && !(demo && field.demoOptional) && (!secret || !editing);
+      control.required = !control.disabled && !field.optional && !(demo && field.demoOptional) && (!secret || requireTest);
     }
   }
   updateConnection();
@@ -625,7 +627,7 @@ function connectDevice(plugin, device = {}, editing = false) {
   function changed() {
     version++;
     tested = null;
-    submit.disabled = !editing;
+    submit.disabled = requireTest;
     status("");
   }
   form.addEventListener("input", changed);
@@ -726,29 +728,15 @@ function connectDevice(plugin, device = {}, editing = false) {
     actions.prepend(browse);
     form.append(choices);
   }
-  if (camera && editing && !device.configured) {
-    const resetViewer = device.custom && configuredCameras.has(device.id);
-    actions.append(button(resetViewer ? "Quitar visor local" : "Quitar cámara", async () => {
-      const question = resetViewer ? "¿Quitar el visor local de «" + device.label + "»?" :
-        "¿Quitar «" + device.label + "» del panel y de sus espacios?";
-      if (!confirm(question)) return;
-      try {
-        if (device.custom) cameras = cameras.filter(item => item.id !== device.id);
-        else await request("/api/devices/remove-camera", { id: device.id });
-        if (resetViewer) {
-          catalog.set(device.id, configuredCameras.get(device.id));
-        } else {
-          removedCameraIds.add(device.id);
-          catalog.delete(device.id);
-          for (const space of spaces ?? []) space.cards = space.cards.filter(id => id !== device.id);
-        }
-        persist();
-        renderCards();
-        await refreshDevices();
-        $("device-message").textContent = resetViewer ? "Visor local retirado." : "Cámara retirada del panel.";
-      } catch (error) {
-        status(error.message);
-      }
+  if (camera && device.custom && device.configured) {
+    actions.append(button("Quitar visor local", async () => {
+      if (!confirm("¿Quitar el visor local de «" + device.label + "»?")) return;
+      cameras = cameras.filter(item => item.id !== device.id);
+      catalog.set(device.id, configuredCameras.get(device.id));
+      persist();
+      renderCards();
+      await refreshDevices();
+      $("device-message").textContent = "Visor local retirado.";
     }, "quiet"));
   }
   if (plugin.alternate && !editing) {
@@ -760,7 +748,7 @@ function connectDevice(plugin, device = {}, editing = false) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const fields = payload();
-    if (!editing && tested !== JSON.stringify(fields)) {
+    if (requireTest && tested !== JSON.stringify(fields)) {
       status("Prueba la conexión antes de guardar.");
       return;
     }
@@ -805,34 +793,153 @@ async function refreshDevices() {
   const list = $("managed-devices");
   try {
     integrationState = await request("/api/integrations");
-    const { plugins, unmanaged = [] } = integrationState;
-    const rows = unmanaged.map(device => node("li", "", device.label));
-    const cameraRows = [];
-    for (const plugin of plugins) {
-      const devices = plugin.kind === "camera" ?
-        [...plugin.devices, ...cameras.map(item => ({ ...item, custom: true })),
-          ...[...configuredCameras.values()].filter(item => !cameras.some(camera => camera.id === item.id))
-            .map(item => ({ ...item, configured: true }))] : plugin.devices;
-      for (const device of devices) {
-        const row = node("li", "field-row");
-        const subtitle = [device.label, plugin.label, device.host].filter(Boolean).join(" · ");
-        const test = button(plugin.kind === "camera" ? "Ver directo" : "Probar", () => {
-          if (plugin.kind === "camera") showCamera(device);
-          else testSavedDevice(device, test);
-        }, "quiet");
-        row.append(node("span", "", subtitle), test,
-          button("Editar", () => connectDevice(plugin, device, true), "quiet"));
-        (plugin.kind === "camera" ? cameraRows : rows).push(row);
-      }
+    const { plugins, unmanaged, cameras: savedCameras, demo } = integrationState;
+    const cameraPlugin = plugins.find(plugin => plugin.view);
+    const localCameras = new Map(savedCameras.map(camera => [
+      `camera:${camera.id}`, { ...camera, id: `camera:${camera.id}`, configured: true },
+    ]));
+    for (const camera of cameras) {
+      localCameras.set(camera.id, { ...localCameras.get(camera.id), ...camera, custom: true });
     }
-    list.replaceChildren(...rows);
-    $("managed-cameras").replaceChildren(...cameraRows);
-    $("managed-camera-section").hidden = !cameraRows.length;
+    const devices = [
+      ...unmanaged.map(device => ({ ...device, test: demo && !device.replacementDriver })),
+      ...plugins.flatMap(plugin => plugin.devices.map(device => ({ ...device, plugin, test: !plugin.view }))),
+      ...[...localCameras.values()].map(device => ({ ...device, kind: "camera", plugin: cameraPlugin })),
+    ];
+    devices.sort((left, right) => left.label.localeCompare(right.label, "es"));
+    list.replaceChildren(...devices.map(deviceRow));
+    if (!devices.length) $("device-message").textContent = "Todavía no hay dispositivos guardados.";
     $("manual-device-plugin").replaceChildren(...plugins.map(plugin => new Option(plugin.label, plugin.id)));
     $("discover-devices").disabled = !plugins.some(plugin => plugin.discovery);
   } catch (error) {
     $("device-message").textContent = error.message;
   }
+}
+
+const deviceKinds = { light: "Luz", plug: "Enchufe", camera: "Cámara" };
+
+function deviceRow(device) {
+  const row = node("li", "device-row");
+  const badge = node("span", "device-row-icon");
+  badge.append(icon(Object.hasOwn(deviceKinds, device.kind) ? device.kind : "device"));
+  const info = node("div", "device-row-info");
+  const rooms = (spaces ?? []).filter(space => space.cards.includes(device.id)).map(space => space.label);
+  info.append(node("strong", "", device.label), node("small", "", rooms.join(", ") || "Sin espacio"));
+  const actions = node("div", "device-row-actions");
+  if (device.plugin?.view || device.kind === "camera") {
+    const view = button("Ver directo", () => showCamera(device), "quiet");
+    view.setAttribute("aria-label", "Ver directo de " + device.label);
+    actions.append(view);
+  }
+  const edit = button("Editar", () => editSavedDevice(device, edit), "quiet");
+  edit.setAttribute("aria-label", "Editar " + device.label);
+  actions.append(edit);
+  row.append(badge, info, actions);
+  return row;
+}
+
+function editSavedDevice(device, editButton) {
+  showDeviceStep("connect", true);
+  setSettingsBack("Volver a Dispositivos", () => {
+    showDeviceStep("overview");
+    editButton.focus();
+  });
+  const section = $("device-connect");
+  const form = node("form", "camera-settings");
+  const { control: name } = appendIntegrationField(form, {
+    id: "label", label: "Nombre del dispositivo", maxLength: 45,
+  }, "saved-device", device.label);
+  const membership = node("fieldset", "device-spaces");
+  membership.append(node("legend", "", "Espacios"));
+  const placement = new Map();
+  for (const space of spaces ?? []) {
+    const choice = node("label", "option");
+    const checkbox = node("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = space.cards.includes(device.id);
+    choice.append(checkbox, document.createTextNode(space.label));
+    membership.append(choice);
+    placement.set(space, checkbox);
+  }
+  if (placement.size) form.append(membership);
+
+  const result = node("output");
+  result.setAttribute("aria-live", "polite");
+  const actions = node("div", "device-editor-actions");
+  const save = node("button", "", "Guardar cambios");
+  save.type = "submit";
+  actions.append(save);
+  if (device.test) {
+    const test = button("Probar conexión", () => testSavedDevice(device, test, result), "quiet");
+    actions.append(test);
+  }
+  if (device.plugin?.view || device.kind === "camera") {
+    actions.append(button("Ver directo", () => showCamera(device), "quiet"));
+  }
+  const remove = button("Eliminar", async () => {
+    if (!confirm(`¿Eliminar «${device.label}» del panel y de sus espacios?`)) return;
+    remove.disabled = save.disabled = true;
+    try {
+      if (!device.custom || device.configured) await request("/api/devices/remove", { id: device.id });
+      cameras = cameras.filter(camera => camera.id !== device.id);
+      configuredCameras.delete(device.id);
+      removedDeviceIds.add(device.id);
+      catalog.delete(device.id);
+      for (const space of spaces ?? []) space.cards = space.cards.filter(id => id !== device.id);
+      persist();
+      if (activeSpace()) renderSettings();
+      renderCards();
+      await refreshDevices();
+      $("add-device").focus();
+      $("device-message").textContent = "Dispositivo eliminado.";
+    } catch (error) {
+      result.textContent = error.message;
+    } finally {
+      remove.disabled = save.disabled = false;
+    }
+  }, "danger");
+  actions.append(remove);
+  form.append(actions, result);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const label = name.value.trim();
+    if (!label) {
+      result.textContent = "Indica un nombre para el dispositivo.";
+      name.focus();
+      return;
+    }
+    save.disabled = remove.disabled = true;
+    try {
+      if (label !== device.label && (!device.custom || device.configured)) {
+        await request("/api/devices/rename", { id: device.id, label });
+      }
+      if (device.custom) cameras = cameras.map(camera => camera.id === device.id ? { ...camera, label } : camera);
+      catalog.set(device.id, { ...catalog.get(device.id), id: device.id, kind: device.kind, label });
+      for (const [space, checkbox] of placement) {
+        if (checkbox.checked && !space.cards.includes(device.id)) space.cards.push(device.id);
+        else if (!checkbox.checked) space.cards = space.cards.filter(id => id !== device.id);
+      }
+      persist();
+      if (activeSpace()) renderSettings();
+      renderCards();
+      await refreshDevices();
+      $("add-device").focus();
+      $("device-message").textContent = "Cambios guardados.";
+    } catch (error) {
+      result.textContent = error.message;
+    } finally {
+      save.disabled = remove.disabled = false;
+    }
+  });
+  const connection = integrationState.connections.find(item => item.id === device.connection_id);
+  const details = [deviceKinds[device.kind] ?? "Dispositivo", device.plugin?.label, connection?.label];
+  if (!device.plugin) details.push(device.replacementDriver ? "Pendiente de conectar por IP" : "Sin integración");
+  section.replaceChildren(node("h2", "", device.label),
+    node("p", "", [...new Set(details.filter(Boolean))].join(" · ")), form);
+  const plugin = device.plugin ?? integrationState.plugins.find(item => item.id === device.replacementDriver);
+  if (plugin) section.append(button(device.replacementDriver ? "Conectar por IP y token" : "Configurar conexión", () =>
+    connectDevice(plugin, device, true, () => editSavedDevice(device, editButton)), "quiet"));
+  name.focus();
 }
 
 function editConnection(provider, existing) {

@@ -25,7 +25,7 @@ class XiaomiTests(unittest.TestCase):
             self.assertEqual(len(choices), 1)
             self.assertEqual(choices[0]["values"], {"kind": "plug", "siid": 2, "piid": 1})
 
-    def test_existing_matter_connection_is_shared_with_xiaomi_home(self):
+    def test_existing_matter_connection_keeps_its_id(self):
         with TemporaryDirectory() as folder:
             config_path = Path(folder) / "config.json"
             host = "http://127.0.0.1:8123"
@@ -43,8 +43,7 @@ class XiaomiTests(unittest.TestCase):
             def controller(url, token, endpoint, data=None):
                 self.assertEqual((url, token), (host, "test-home-assistant-token"))
                 if endpoint == "/api/template":
-                    domain = "xiaomi_home" if '"xiaomi_home"' in data["template"] else "matter"
-                    return [{"id": f"switch.{domain}_test", "label": domain}]
+                    return [{"id": "switch.matter_test", "label": "Matter"}]
                 if endpoint.startswith("/api/states/"):
                     return {"state": "off"}
                 self.fail(f"Unexpected operation: {endpoint}")
@@ -54,14 +53,45 @@ class XiaomiTests(unittest.TestCase):
                 self.assertEqual(public["connections"], [
                     {"id": "controlador", "driver": "home_assistant", "label": "Casa", "host": host}
                 ])
-                for driver in ("matter", "xiaomi_home"):
-                    fields = {"plugin": driver, "connection_id": "controlador", "label": driver,
-                              "entity": f"switch.{driver}_test"}
-                    self.assertFalse(panel.preview_device(fields)["on"])
-                    self.assertFalse(panel.add_integration_device(fields)["on"])
+                fields = {"plugin": "matter", "connection_id": "controlador", "label": "Matter",
+                          "entity": "switch.matter_test"}
+                self.assertFalse(panel.preview_device(fields)["on"])
+                self.assertFalse(panel.add_integration_device(fields)["on"])
             saved = json.loads(config_path.read_text(encoding="utf-8"))
             self.assertEqual({device["connection_id"] for device in saved["devices"]}, {"controlador"})
             self.assertNotIn("test-home-assistant-token", json.dumps(saved))
+
+    def test_saved_xiaomi_can_switch_to_local_miio(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            config = {"devices": [{"id": "enchufe", "driver": "xiaomi_home", "host": "http://ha:8123",
+                                   "connection_id": "anterior", "entity": "switch.plug",
+                                   "kind": "plug", "label": "Enchufe"}],
+                      "sensors": [], "spaces": [{"id": "casa", "label": "Casa", "cards": ["enchufe"]}]}
+            path.write_text(json.dumps(config), encoding="utf-8")
+            panel = Panel(config, path.parent, False, config_path=path)
+            self.addCleanup(panel.pool.shutdown)
+            inventory = panel.integrations()
+            self.assertNotIn("xiaomi_home", {plugin["id"] for plugin in inventory["plugins"]})
+            self.assertEqual(inventory["unmanaged"][0]["replacementDriver"], "miot")
+            self.assertIsNone(panel.power("enchufe"))
+
+            fields = {"id": "enchufe", "plugin": "miot", "label": "Enchufe", "host": "192.168.1.133",
+                      "kind": "plug", "siid": 2, "piid": 1}
+            with self.assertRaisesRegex(ValueError, "token miIO"):
+                panel.preview_device(fields)
+            with patch.object(miot, "power", return_value=False) as power:
+                token = "b" * 32
+                self.assertFalse(panel.preview_device({**fields, "token": token})["on"])
+                saved = panel.add_integration_device({**fields, "token": token})
+                self.assertEqual(saved["id"], "enchufe")
+                self.assertFalse(saved["on"])
+                self.assertEqual(power.call_args.args[-1], {"token": token})
+            stored = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(stored["spaces"], config["spaces"])
+            self.assertEqual(stored["devices"][0]["driver"], "miot")
+            self.assertNotIn("connection_id", stored["devices"][0])
+            self.assertNotIn("entity", stored["devices"][0])
 
 
 if __name__ == "__main__":

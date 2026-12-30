@@ -1,8 +1,8 @@
 """Device integrations explicitly registered by the panel."""
 
-from . import go2rtc, home_assistant, matter, miot, tapo, xiaomi_home, yeelight
+from . import go2rtc, home_assistant, matter, miot, tapo, yeelight
 
-DRIVERS = {plugin.ID: plugin for plugin in (yeelight, xiaomi_home, miot, tapo, matter, go2rtc)}
+DRIVERS = {plugin.ID: plugin for plugin in (yeelight, miot, tapo, matter, go2rtc)}
 CONNECTION_PROVIDERS = {provider.ID: provider for provider in (home_assistant, tapo, go2rtc)}
 
 
