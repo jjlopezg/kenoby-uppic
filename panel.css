@@ -32,9 +32,24 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 }
 
 .overview { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 62px; }
-.clock { flex: none; }
+.clock { flex: none; background: transparent; padding: 0; text-align: left; border-radius: 6px; }
 .clock time { font-size: clamp(32px, 10.4vh, 60px); line-height: .96; letter-spacing: -.055em; font-weight: 760; }
-#date { margin-top: 6px; font-size: clamp(11px, 1.85vw, 15px); color: #d3deec; }
+#date { display: block; margin-top: 6px; font-size: clamp(11px, 1.85vw, 15px); color: #d3deec; }
+.clock-tabs, .calendar-heading { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
+.clock-tabs button[aria-pressed="false"] { background: #24354b; }
+.clock-list { display: grid; gap: 6px; padding: 0; list-style: none; }
+.clock-list li { justify-content: space-between; flex-wrap: wrap; }
+.clock-list li span { flex: 1 1 140px; overflow-wrap: anywhere; }
+.clock-form { display: grid; gap: 6px; }
+.calendar-heading { justify-content: space-between; }
+.calendar-heading h2 { margin: 0; font-size: 17px; text-transform: capitalize; }
+.calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; text-align: center; }
+#calendar-weekdays { color: var(--muted); margin-bottom: 4px; }
+#calendar-days button { padding: 4px; position: relative; }
+#calendar-days button[aria-pressed="true"] { background: #2265a8; }
+#calendar-days button[aria-current="date"] { box-shadow: inset 0 0 0 1px var(--blue); }
+#calendar-days button.has-events::after { content: ""; width: 4px; height: 4px; border-radius: 50%; background: var(--gold); position: absolute; bottom: 4px; left: calc(50% - 2px); }
+#alarm-alert form { margin-top: 14px; }
 .sensors { display: flex; min-width: 0; max-width: 70%; overflow: auto; scrollbar-width: thin; }
 .sensors:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 #network-indicators { display: flex; gap: 5px; background: transparent; padding: 2px; margin-left: auto; }

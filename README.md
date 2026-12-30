@@ -20,6 +20,8 @@ En **Inicio → Ajustes** o con **+**, crea, renombra o borra espacios y marca l
 
 En **Ajustes → Sensores**, añade, cambia o quita lecturas de la cabecera. Puedes elegir otro sensor, un nombre visible y un icono. Cada sensor físico se define en `config.json`. Usa un `id` único y estable para conservar la selección aunque cambie el nombre del sensor.
 
+Toca el reloj para abrir **Alarmas** y **Calendario**. Puedes guardar alarmas de una sola vez o diarias, y anotar citas por día. Los datos se guardan en el navegador. El panel tiene que estar abierto para mostrar los avisos. Después de recargar, toca la pantalla para habilitar el sonido.
+
 ## Multimedia
 
 Pulsa **Multimedia** junto a los espacios. En **Ajustes → Espacios y tarjetas** puedes añadir una tarjeta para cada fuente. También puedes crear accesos rápidos desde Inicio. Los accesos anteriores de YouTube y Spotify abren ahora su sección del panel.

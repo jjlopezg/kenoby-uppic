@@ -39,10 +39,10 @@
   </svg>
   <main class="panel">
     <header class="overview">
-      <div class="clock">
+      <button id="open-clock" class="clock" type="button" aria-haspopup="dialog" aria-label="Reloj, alarmas y calendario">
         <time id="clock">--:--</time>
-        <div id="date"></div>
-      </div>
+        <span id="date"></span>
+      </button>
       <div id="sensors" class="sensors" role="region" aria-label="Sensores" tabindex="0" hidden></div>
       <button id="network-indicators" type="button" aria-label="Consultar estado de Wi-Fi y Ethernet">
         <span id="network-wifi" class="network-indicator" data-state="unknown" data-icon="wifi"><span>Wi-Fi</span></span>
@@ -71,6 +71,60 @@
     </div>
     <output id="message" class="message" aria-live="polite"></output>
   </main>
+  <dialog id="alarm-alert" aria-labelledby="alarm-alert-text">
+    <div class="dialog-body">
+      <h1 id="alarm-alert-text"></h1>
+      <form method="dialog"><button type="submit" autofocus>Silenciar</button></form>
+    </div>
+  </dialog>
+  <dialog id="clock-tools" aria-labelledby="clock-tools-title">
+    <div class="dialog-body">
+      <header class="dialog-heading">
+        <h1 id="clock-tools-title">Reloj</h1>
+        <form method="dialog"><button class="quiet" type="submit">Cerrar</button></form>
+      </header>
+      <nav class="clock-tabs" aria-label="Funciones del reloj">
+        <button id="show-alarms" type="button" aria-controls="alarm-tools" aria-pressed="true">Alarmas</button>
+        <button id="show-calendar" type="button" aria-controls="calendar-tools" aria-pressed="false">Calendario</button>
+      </nav>
+      <section id="alarm-tools" aria-label="Alarmas">
+        <p>Mantén el panel abierto. Después de recargar, toca la pantalla para habilitar el sonido.</p>
+        <ul id="alarm-list" class="clock-list"></ul>
+        <form id="alarm-form" class="clock-form">
+          <label for="alarm-time">Hora</label>
+          <input id="alarm-time" type="time" required>
+          <label for="alarm-label">Nombre</label>
+          <input id="alarm-label" maxlength="60" placeholder="Alarma">
+          <label class="option"><input id="alarm-repeat" type="checkbox" checked> Repetir cada día</label>
+          <div class="field-row">
+            <button type="submit" id="save-alarm">Añadir alarma</button>
+            <button type="button" class="quiet" id="cancel-alarm" hidden>Cancelar edición</button>
+          </div>
+        </form>
+      </section>
+      <section id="calendar-tools" aria-label="Calendario" hidden>
+        <div class="calendar-heading">
+          <button type="button" id="calendar-prev" class="quiet" aria-label="Mes anterior">‹</button>
+          <h2 id="calendar-month" aria-live="polite"></h2>
+          <button type="button" id="calendar-next" class="quiet" aria-label="Mes siguiente">›</button>
+        </div>
+        <div id="calendar-weekdays" class="calendar-grid" aria-hidden="true">
+          <span>L</span><span>M</span><span>X</span><span>J</span><span>V</span><span>S</span><span>D</span>
+        </div>
+        <div id="calendar-days" class="calendar-grid" role="group" aria-label="Días del mes"></div>
+        <h3 id="calendar-day-title"></h3>
+        <ul id="calendar-events" class="clock-list"></ul>
+        <form id="calendar-form" class="clock-form">
+          <label for="calendar-event-title">Cita o nota</label>
+          <input id="calendar-event-title" maxlength="100" required>
+          <div class="field-row">
+            <button type="submit" id="save-calendar-event">Añadir al calendario</button>
+            <button type="button" class="quiet" id="cancel-calendar-event" hidden>Cancelar edición</button>
+          </div>
+        </form>
+      </section>
+    </div>
+  </dialog>
   <dialog id="media" aria-labelledby="media-title">
     <header class="media-header">
       <h1 id="media-title">Multimedia</h1>
