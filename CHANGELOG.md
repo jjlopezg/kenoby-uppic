@@ -1,5 +1,12 @@
 # Historial de versiones
 
+## 0.1.8
+
+- **Cámaras.** Ajustes → Integraciones permite instalar y arrancar go2rtc en Raspberry Pi OS, abrir su configuración y añadir una cámara en Upic. El flujo se puede probar con un visor simulado.
+- **Registro.** Ajustes muestra los errores, avisos e información de la sesión, con filtros, hora y contador de repeticiones. El registro usa mensajes predefinidos sin credenciales.
+- **Dispositivos.** El asistente muestra todos los tipos de tarjeta y distingue cuáles están disponibles para la integración elegida.
+- **Rendimiento.** El panel muestra las lecturas disponibles después de una espera limitada, da prioridad a las órdenes y espacia los reintentos de equipos sin conexión. Las tarjetas conservan el foco al actualizarse.
+
 ## 0.1.7
 
 - **Dispositivos.** El asistente permite empezar por Luz, Enchufe, Cámara, Interruptor o Puerta de garaje. Las integraciones pueden declarar tipos y acciones para sus tarjetas.

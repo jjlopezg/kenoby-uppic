@@ -1,8 +1,12 @@
 """Local touchscreen dashboard. Run with Python 3.10+."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import contextmanager
+from dataclasses import dataclass
 import csv
+from datetime import datetime, timezone
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_interface
@@ -17,7 +21,8 @@ import socket
 import sqlite3
 import subprocess
 import sys
-from threading import Event, Lock, Thread
+from threading import Condition, Event, Lock, Thread
+from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 import webbrowser
@@ -29,6 +34,7 @@ from integrations import (
 )
 from integrations.lighting import choice, color, setting_value, slider
 from integrations.outlet import plug_setting_value
+from integrations import go2rtc_install
 import voice
 from sensor_history import ENERGY_UNITS, PERIODS, SAMPLE_SECONDS, SensorHistory, energy_key, source_id
 
@@ -53,6 +59,52 @@ ASSETS = {
     "/spotify.css": ("spotify.css", "text/css"),
 }
 LINKS = {"youtube": "https://www.youtube.com/", "spotify": "https://open.spotify.com/"}
+PANEL_READ_BUDGET = 0.350
+PANEL_READ_MAX_AGE = 7
+OFFLINE_RETRY_SECONDS = (15, 30, 60, 120)
+DIAGNOSTIC_OPERATIONS = {
+    "/api/panel": "Estado del panel",
+    "/api/sensors/history": "Historial de sensores",
+    "/api/energy/history": "Historial de consumo",
+    "/api/voice": "Configuración de voz",
+    "/api/voice/key": "Guardar la clave de voz",
+    "/api/voice/command": "Procesar una orden de voz",
+    "/api/network": "Estado de la red",
+    "/api/wifi": "Consultar Wi-Fi",
+    "/api/wifi/scan": "Buscar redes Wi-Fi",
+    "/api/bluetooth": "Estado de Bluetooth",
+    "/api/volume": "Volumen",
+    "/api/launch": "Abrir un programa",
+    "/api/shortcuts/program/choose": "Seleccionar un programa",
+    "/api/shortcuts/program/run": "Ejecutar un programa",
+    "/api/integrations": "Configurar o consultar integraciones",
+    "/api/integrations/test": "Probar un dispositivo guardado",
+    "/api/integrations/discover": "Buscar dispositivos",
+    "/api/integrations/identify": "Consultar el modelo de un dispositivo",
+    "/api/integrations/browse": "Consultar los dispositivos de una conexión",
+    "/api/connections": "Guardar una conexión",
+    "/api/go2rtc": "Instalar o consultar go2rtc",
+    "/api/devices/preview": "Probar la conexión del dispositivo",
+    "/api/devices/card": "Consultar o controlar una tarjeta",
+    "/api/power": "Cambiar el encendido de un dispositivo",
+    "/api/light": "Consultar o ajustar una luz",
+    "/api/plug": "Consultar o ajustar un enchufe",
+    "/api/system": "Información de la Pi",
+    "/api/shutdown": "Apagar el equipo",
+}
+DIAGNOSTIC_HINTS = {
+    "/api/integrations/identify": "Comprueba la IP y el token del dispositivo.",
+    "/api/devices/preview": "Comprueba los datos de conexión y que el equipo esté disponible.",
+    "/api/integrations/discover": "Comprueba la red local o el adaptador Bluetooth, según el método elegido.",
+    "/api/voice/command": "Revisa Ajustes → Voz y la conexión a Internet.",
+    "/api/wifi": "Comprueba que NetworkManager esté disponible.",
+    "/api/wifi/scan": "Comprueba el adaptador Wi-Fi y NetworkManager.",
+}
+BROWSER_DIAGNOSTICS = {
+    "microphone-denied": ("Voz", "El navegador rechazó el acceso al micrófono. Revisa el permiso del sitio."),
+    "microphone-unavailable": ("Voz", "No se pudo usar el micrófono. Revisa la conexión y el dispositivo seleccionado."),
+    "scene-incomplete": ("Escenas", "Una escena quedó incompleta. Revisa el estado de los dispositivos incluidos."),
+}
 
 
 def optional_text(path):
@@ -112,8 +164,121 @@ def chromium_kiosk_command(browser, url, setup):
     return [*command, url]
 
 
+class ReadingDeferred(Exception):
+    """A background read yielded the device to an interactive request."""
+
+
+class DeviceLock:
+    def __init__(self):
+        self.ready = Condition()
+        self.busy = False
+        self.waiting = 0
+
+    @contextmanager
+    def hold(self, background=False):
+        with self.ready:
+            if background:
+                if self.busy or self.waiting:
+                    raise ReadingDeferred
+            else:
+                self.waiting += 1
+                try:
+                    self.ready.wait_for(lambda: not self.busy)
+                finally:
+                    self.waiting -= 1
+            self.busy = True
+        try:
+            yield
+        finally:
+            with self.ready:
+                self.busy = False
+                self.ready.notify_all()
+
+
+@dataclass
+class CachedReading:
+    value: dict
+    retry_at: float
+    failures: int
+
+
+class PanelReadings:
+    def __init__(self, executor):
+        self.executor = executor
+        self.lock = Lock()
+        self.cache = {}
+        self.running = {}
+        self.last_seen = {}
+
+    def invalidate(self, device=None, *, keep_last_seen=False):
+        with self.lock:
+            for key in self.cache.keys() | self.running.keys() | self.last_seen.keys():
+                if device is None or key[0] == device:
+                    self.cache.pop(key, None)
+                    if not keep_last_seen:
+                        self.last_seen.pop(key, None)
+                    future = self.running.pop(key, None)
+                    if future is not None:
+                        future.cancel()
+
+    def backing_off(self, key):
+        with self.lock:
+            cached = self.cache.get(key)
+            return bool(cached and cached.failures and cached.retry_at > monotonic())
+
+    def collect(self, items, run):
+        with self.lock:
+            now = monotonic()
+            outstanding = []
+            for key, fallback, read in items:
+                self.finish(key)
+                cached = self.cache.get(key)
+                if (cached is None or cached.retry_at <= now) and key not in self.running:
+                    self.running[key] = self.executor.submit(run, read, fallback)
+                if key in self.running:
+                    outstanding.append(self.running[key])
+        if outstanding:
+            wait(outstanding, timeout=PANEL_READ_BUDGET)
+        with self.lock:
+            rows = []
+            pending = False
+            for key, fallback, _ in items:
+                deferred = self.finish(key)
+                cached = self.cache.get(key)
+                loading = deferred or key in self.running or cached is None
+                pending |= loading
+                if cached is not None:
+                    rows.append(cached.value)
+                else:
+                    rows.append({**fallback, "loading": True})
+            return rows, pending
+
+    def finish(self, key):
+        future = self.running.get(key)
+        if future is not None and future.done():
+            del self.running[key]
+            finished_at, observed_at, value = future.result()
+            if value is None:
+                return True
+            failures = 0
+            delay = PANEL_READ_MAX_AGE
+            if value.get("offline"):
+                previous = self.cache.get(key)
+                failures = min((previous.failures if previous else 0) + 1, len(OFFLINE_RETRY_SECONDS))
+                delay = OFFLINE_RETRY_SECONDS[failures - 1]
+                if key in self.last_seen:
+                    value = {**value, "lastSeen": self.last_seen[key]}
+            elif (value.get("on") is not None or value.get("value") is not None
+                  or value.get("cardType", {}).get("view") == "actions"
+                  and value.get("status") not in (None, "No disponible", "Sin configurar")):
+                self.last_seen[key] = observed_at
+            self.cache[key] = CachedReading(value, finished_at + delay, failures)
+        return False
+
+
 class Panel:
-    def __init__(self, config, config_dir, demo, allow_shutdown=False, config_path=None, *, switchable=False):
+    def __init__(self, config, config_dir, demo, allow_shutdown=False, config_path=None, *,
+                 switchable=False, simulate_go2rtc=False):
         self.config = config
         self.config_dir = config_dir
         self.demo = demo
@@ -121,15 +286,20 @@ class Panel:
         self.config_path = config_path
         self.switchable = switchable
         self.mode_lock = Lock()
+        self.mode_revision = 0
         self.active_requests = 0
         self.config_lock = Lock()
         self.connection_lock = Lock()
         self.discovery_lock = Lock()
         self.program_picker_lock = Lock()
         self.voice_lock = Lock()
+        self.diagnostic_lock = Lock()
+        self.diagnostics = OrderedDict()
+        self.record_event("info", "Sistema", f"Upic {VERSION} iniciado.")
         self.sensor_history = SensorHistory(config_dir / ".sensor-history.sqlite3")
         self.history_wake = Event()
         self.ble = xiaomi_ble.Scanner()
+        self.go2rtc = go2rtc_install.Go2RTCInstall(simulate_go2rtc)
         self.devices = {device["id"]: device for device in config["devices"]}
         self.cameras = {camera["id"]: camera for camera in config.get("cameras", [])}
         self.connections = {item["id"]: item for item in config.get("integration_connections", [])}
@@ -155,8 +325,9 @@ class Panel:
         self.demo_light_settings = {}
         self.demo_plug_settings = {}
         self.demo_card_settings = {}
-        self.device_locks = {key: Lock() for key in self.devices}
+        self.device_locks = {key: DeviceLock() for key in self.devices}
         self.pool = ThreadPoolExecutor(max_workers=8)
+        self.panel_readings = PanelReadings(self.pool)
 
     @property
     def sensors(self):
@@ -176,6 +347,23 @@ class Panel:
     def mode(self):
         return "demo" if self.demo else "real"
 
+    def record_event(self, level, area, message, status=None):
+        # Only pass application-defined messages, never request data or exception text.
+        with self.diagnostic_lock:
+            key = (self.mode, level, area, message, status)
+            entry = self.diagnostics.pop(key, {})
+            self.diagnostics[key] = {
+                "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "mode": key[0], "level": level, "area": area, "message": message,
+                "status": status, "count": entry.get("count", 0) + 1,
+            }
+            if len(self.diagnostics) > 150:
+                self.diagnostics.popitem(last=False)
+
+    def diagnostic_snapshot(self):
+        with self.diagnostic_lock:
+            return {"events": list(reversed(self.diagnostics.values()))}
+
     def change_mode(self, mode, previous):
         with self.mode_lock:
             if not self.switchable or mode not in ("demo", "real"):
@@ -187,8 +375,11 @@ class Panel:
             if self.active_requests:
                 raise BlockingIOError("Hay una operación en curso. Espera a que termine y vuelve a intentarlo.")
             self.demo = mode == "demo"
+            self.mode_revision += 1
+            self.panel_readings.invalidate()
             if self.demo:
                 self.ble.keep_until = 0
+            self.record_event("info", "Sistema", "Modo del panel cambiado.")
             self.history_wake.set()
 
     def read_configuration(self):
@@ -200,11 +391,19 @@ class Panel:
         if self.switchable and self.demo:
             raise ValueError("Cambia a modo Real para guardar una conexión de tu red.")
 
-    def power(self, key, on=None):
+    @contextmanager
+    def invalidate_device_after(self, key, changing):
+        try:
+            yield
+        finally:
+            if changing:
+                self.panel_readings.invalidate(key, keep_last_seen=True)
+
+    def power(self, key, on=None, *, background=False):
         lock = self.device_locks.get(key)
         if lock is None:
             return None
-        with lock:
+        with lock.hold(background), self.invalidate_device_after(key, on is not None):
             device = self.devices.get(key)
             if device is None or self.device_card_type(device).get("view") in ("viewer", "actions", "sensor"):
                 return None
@@ -226,11 +425,11 @@ class Panel:
     def device_card_type(device):
         return card_type(device.get("kind"), DRIVERS.get(device.get("driver"))) or {}
 
-    def card_controls(self, key, action=None, confirmed=False):
+    def card_controls(self, key, action=None, confirmed=False, *, background=False):
         lock = self.device_locks.get(key) if isinstance(key, str) else None
         if lock is None:
             return None
-        with lock:
+        with lock.hold(background), self.invalidate_device_after(key, action is not None):
             device = self.devices.get(key, {})
             if self.device_card_type(device).get("view") != "actions":
                 return None
@@ -251,11 +450,11 @@ class Panel:
                 current = command(device, action, credentials, demo_state)
             return {**current, "demo": self.demo}
 
-    def device_controls(self, kind, key, change=None):
+    def device_controls(self, kind, key, change=None, *, background=False):
         lock = self.device_locks.get(key) if isinstance(key, str) else None
         if lock is None:
             return None
-        with lock:
+        with lock.hold(background), self.invalidate_device_after(key, change is not None):
             device = self.devices.get(key, {})
             if device.get("kind") != kind:
                 return None
@@ -327,28 +526,42 @@ class Panel:
             raise ValueError("Referencia de credencial no válida.")
         return json.loads((self.config_dir / ".integration-credentials" / key).read_text(encoding="utf-8"))
 
-    def describe_device(self, key):
-        config = self.devices.get(key)
-        if config is None:
-            return None
+    def device_summary(self, config):
         result = {field: config[field] for field in ("id", "label", "kind")}
         if config["kind"] == "camera":
             return {**result, "viewer": config.get("viewer")}
         metadata = self.device_card_type(config)
-        if metadata.get("view") == "sensor":
-            return {**result, "cardType": metadata}
-        if metadata.get("view") == "actions":
+        if metadata.get("view") in ("sensor", "actions"):
+            result["cardType"] = metadata
+        else:
+            result["on"] = None
+        return result
+
+    def describe_device(self, key, *, background=False):
+        config = self.devices.get(key)
+        if config is None:
+            return None
+        result = self.device_summary(config)
+        view = result.get("cardType", {}).get("view")
+        if config["kind"] == "camera" or view == "sensor":
+            return result
+        if view == "actions":
             try:
-                status = (self.card_controls(key) or {}).get("status", "No disponible")
+                status = (self.card_controls(key, background=background) or {}).get("status", "No disponible")
+            except ReadingDeferred:
+                raise
             except Exception:
-                status = "Sin conexión"
-            return {**result, "cardType": metadata, "status": status}
+                self.record_event("warning", "Dispositivos", "No se pudo leer el estado de una tarjeta de control.")
+                return {**result, "status": "Sin conexión", "offline": True}
+            return {**result, "status": status}
         try:
-            result["on"] = self.power(key)
+            result["on"] = self.power(key, background=background)
             result["status"] = "Sin configurar" if result["on"] is None else ""
-        except Exception as error:
-            print(f"{key}: {type(error).__name__}", flush=True)
-            result.update(on=None, status="Sin conexión")
+        except ReadingDeferred:
+            raise
+        except Exception:
+            self.record_event("warning", "Dispositivos", "Un dispositivo no respondió. Comprueba su alimentación y conexión.")
+            result.update(on=None, status="Sin conexión", offline=True)
         return result
 
     def integrations(self):
@@ -444,6 +657,9 @@ class Panel:
                 secrets = parser(data) if callable(parser) and (changed or not existing) else None
                 self.write_item(config, self.config_path, "integration_connections", item, secrets)
             self.connections[key] = item
+            for device in self.devices.values():
+                if device.get("connection_id") == key:
+                    self.panel_readings.invalidate(device["id"])
         return {key: value for key, value in item.items() if key != "credential_id"}
 
     def preview_device(self, data):
@@ -519,6 +735,7 @@ class Panel:
                             found.append({**device, "plugin": plugin.ID, "pluginLabel": plugin.LABEL})
                 except OSError:
                     unavailable.append(plugin.LABEL)
+                    self.record_event("warning", "Integraciones", f"No se pudo completar la búsqueda con {plugin.LABEL}.")
             return {"devices": found, "unavailable": unavailable}
         finally:
             self.discovery_lock.release()
@@ -587,17 +804,18 @@ class Panel:
                     state = plugin.power(device, secrets=selected) if credential_parser else plugin.power(device)
                     if state is None:
                         raise ValueError("No se pudo verificar el nuevo modo de conexión.")
-                with self.device_locks.get(key, Lock()):
+                with self.device_locks.get(key, DeviceLock()).hold():
                     self.write_item(config, self.config_path, "devices", device, secrets)
                     if existing:
                         self.devices[key] = device
             else:
                 self.save_demo("devices", device)
             if key not in self.device_locks:
-                self.device_locks[key] = Lock()
+                self.device_locks[key] = DeviceLock()
                 self.demo_power[key] = False
             if self.demo or not existing:
                 self.devices[key] = device
+            self.panel_readings.invalidate(key)
         return self.describe_device(key)
 
     def update_saved_device(self, key, label=None, *, remove=False):
@@ -620,6 +838,7 @@ class Panel:
                     config = self.read_configuration()
                     self.write_item(config, self.config_path, section, updated)
                 items[item_id] = updated
+                self.panel_readings.invalidate(item_id)
                 return
 
             legacy_demo = self.demo and not self.switchable
@@ -636,7 +855,7 @@ class Panel:
                     space["cards"] = [card for card in space["cards"] if card != key]
                 self.write_configuration(config, path)
             if section == "devices":
-                with self.device_locks[item_id]:
+                with self.device_locks[item_id].hold():
                     items.pop(item_id)
                     self.device_locks.pop(item_id)
                     self.demo_power.pop(item_id)
@@ -645,6 +864,7 @@ class Panel:
                     self.demo_plug_settings.pop(item_id, None)
             else:
                 items.pop(item_id)
+            self.panel_readings.invalidate(item_id)
             if self.config.get("spaces") is not None:
                 self.config["spaces"] = [{**space, "cards": [card for card in space["cards"] if card != key]}
                                          for space in self.config["spaces"]]
@@ -683,7 +903,7 @@ class Panel:
             try:
                 (credential_file.parent / old_key).unlink(missing_ok=True)
             except OSError:
-                print("No se pudo retirar la credencial anterior.", flush=True)
+                self.record_event("warning", "Integraciones", "No se pudo retirar una credencial anterior del equipo local.")
 
     @staticmethod
     def write_configuration(config, path):
@@ -787,9 +1007,16 @@ class Panel:
                     interface["addresses"].append(address)
         return result
 
-    def describe_sensor(self, sensor):
+    @staticmethod
+    def sensor_summary(sensor):
         result = {field: sensor[field] for field in ("label", "unit", "icon")}
-        result.update(id=sensor.get("id"), show_in_header=sensor.get("show_in_header", True))
+        result.update(id=sensor.get("id"), show_in_header=sensor.get("show_in_header", True), value=None)
+        if sensor.get("device_id"):
+            result["device_id"] = sensor["device_id"]
+        return result
+
+    def describe_sensor(self, sensor):
+        result = self.sensor_summary(sensor)
         value = None
         try:
             if self.demo:
@@ -809,8 +1036,9 @@ class Panel:
             result["value"] = round(value, 1) if value is not None and math.isfinite(value) else None
         except Exception:
             result["value"] = None
-        if sensor.get("device_id"):
-            result["device_id"] = sensor["device_id"]
+            self.record_event("warning", "Sensores", "No se pudo leer un sensor. Revisa su origen en Ajustes → Sensores.")
+        if not self.demo and sensor.get("driver") and result["value"] is None:
+            result["offline"] = True
         return result
 
     def bluetooth_sensors_configured(self):
@@ -828,19 +1056,27 @@ class Panel:
             if real:
                 try:
                     sensors = self.sensors
-                    readings = self.pool.map(self.describe_sensor, sensors)
-                    samples = [
-                        ("sensor:" + sensor.get("history_key", source_id(sensor, index)), result["unit"], result["value"])
-                        for index, (sensor, result) in enumerate(zip(sensors, readings))
-                    ]
+                    samples = []
+                    for index, sensor in enumerate(sensors):
+                        identifier = source_id(sensor, index)
+                        if stop.is_set():
+                            break
+                        if self.panel_readings.backing_off((sensor.get("device_id"), "sensor", identifier)):
+                            continue
+                        reading = self.describe_sensor(sensor)
+                        samples.append(("sensor:" + sensor.get("history_key", identifier),
+                                        reading["unit"], reading["value"]))
                     with self.config_lock:
                         meters = [(key, device["kind"]) for key, device in self.devices.items()
                                   if device["kind"] in getattr(DRIVERS.get(device.get("driver")), "METERING_KINDS", ())]
-                    for meter_readings in self.pool.map(self.read_meter_history, meters):
-                        samples.extend(meter_readings)
+                    for key, kind in meters:
+                        if stop.is_set():
+                            break
+                        if not self.panel_readings.backing_off((key, "device")):
+                            samples.extend(self.read_meter_history((key, kind), background=True))
                     self.sensor_history.record(samples)
-                except (OSError, sqlite3.Error) as error:
-                    print(f"Historial de sensores: {type(error).__name__}", flush=True)
+                except (OSError, sqlite3.Error):
+                    self.record_event("error", "Sensores", "No se pudo guardar el historial. Revisa el espacio y los permisos de escritura.")
                 finally:
                     with self.mode_lock:
                         self.active_requests -= 1
@@ -852,14 +1088,15 @@ class Panel:
         return (self.sensor_history.get("sensor:" + sensor.get("history_key", key), sensor, period, self.demo)
                 if sensor is not None else None)
 
-    def read_meter_history(self, meter):
+    def read_meter_history(self, meter, *, background=False):
         key, kind = meter
         try:
-            state = self.device_controls(kind, key) or {}
+            state = self.device_controls(kind, key, background=background) or {}
             return [(energy_key(key, name), ENERGY_UNITS[name], value)
                     for name, value in state.get("metrics", {}).items() if name in ENERGY_UNITS]
         except Exception:
             # A device can be offline without invalidating the other readings.
+            self.record_event("warning", "Consumo", "No se pudieron leer las medidas eléctricas de un dispositivo.")
             return []
 
     def energy_series(self, key, metric, period):
@@ -873,15 +1110,45 @@ class Panel:
         return self.sensor_history.get(energy_key(key, metric), sensor, period, self.demo,
                                        cumulative=metric in ("total", "since_reboot"))
 
+    def read_snapshot_item(self, revision, read, fallback):
+        with self.mode_lock:
+            if self.mode_revision != revision:
+                return 0, None, fallback
+            self.active_requests += 1
+        try:
+            value = read()
+        except ReadingDeferred:
+            return monotonic(), None, None
+        except Exception:
+            self.record_event("warning", "Panel", "No se pudo actualizar una lectura del panel.")
+            value = {**fallback, "offline": True}
+        finally:
+            with self.mode_lock:
+                self.active_requests -= 1
+        return (monotonic(), datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                value if value is not None else fallback)
+
     def snapshot(self):
-        sensors = [self.pool.submit(self.describe_sensor, sensor) for sensor in self.sensors]
+        revision = self.mode_revision
+        sensors = self.sensors
         with self.config_lock:
-            keys = list(self.devices)
+            devices = list(self.devices.values())
             cameras = list(self.cameras.values())
             spaces = self.config.get("spaces")
-        devices = [device for device in self.pool.map(self.describe_device, keys) if device is not None]
-        return {"demo": self.demo, "version": VERSION, "sensors": [sensor.result() for sensor in sensors],
-                "devices": devices, "spaces": spaces,
+        sensor_items = [
+            ((sensor.get("device_id"), "sensor", source_id(sensor, index)), self.sensor_summary(sensor),
+             partial(self.describe_sensor, sensor))
+            for index, sensor in enumerate(sensors)
+        ]
+        device_items = [
+            ((device["id"], "device"), self.device_summary(device),
+             partial(self.describe_device, device["id"], background=True))
+            for device in devices
+        ]
+        rows, pending = self.panel_readings.collect(
+            device_items + sensor_items, partial(self.read_snapshot_item, revision))
+        return {"demo": self.demo, "version": VERSION, "sensors": rows[len(devices):],
+                "devices": rows[:len(devices)], "spaces": spaces, "pendingReadings": pending,
                 "cameras": [self.describe_camera(camera) for camera in cameras]}
 
     def voice_command(self, audio, mime, *, key=None, scenes=None):
@@ -1060,6 +1327,18 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def reply(self, status, data):
+        path = urlsplit(self.path).path
+        area = DIAGNOSTIC_OPERATIONS.get(path)
+        if (area and (status in (400, 403, 404, 409) or status >= 500)
+                and not data.get("modeChanged")
+                and (self.local_origin() if self.command == "POST" else self.local_request())):
+            message = DIAGNOSTIC_HINTS.get(path) or {
+                400: "La operación fue rechazada. Revisa los datos introducidos en el panel.",
+                403: "La operación requiere un permiso o una opción que no está habilitada.",
+                404: "El recurso solicitado ya no está disponible.",
+                409: "La operación no se pudo aplicar en el estado actual. Revisa el aviso del panel.",
+            }.get(status, "La operación falló. Revisa que el servicio o el dispositivo esté disponible.")
+            self.panel.record_event("error" if status >= 500 else "warning", area, message, status)
         self.respond(status, json.dumps(data, ensure_ascii=False).encode(), "application/json")
 
     def local_authority(self, authority):
@@ -1077,6 +1356,13 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin", "")
         host = self.local_authority(self.headers.get("Host", ""))
         return host is not None and origin.startswith("http://") and self.local_authority(origin[7:]) == host
+
+    def go2rtc_status(self):
+        state = self.panel.go2rtc.status(self.panel.demo)
+        if state["state"] == "ready":
+            port = self.server.server_port
+            state["host"] = (f"http://127.0.0.1:{port}/go2rtc-preview" if state["simulated"] else go2rtc_install.HOST)
+        return state
 
     def run_in_current_mode(self, action):
         if not self.panel.switchable or not self.local_request():
@@ -1096,7 +1382,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if urlsplit(self.path).path.startswith("/api/"):
-            return self.run_in_current_mode(self.get)
+            try:
+                return self.run_in_current_mode(self.get)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except Exception:
+                return self.reply(500, {"error": "No se pudo completar la consulta."})
         return self.get()
 
     def get(self):
@@ -1105,6 +1396,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/api/panel":
             return self.reply(200, self.panel.snapshot())
+        if path == "/api/diagnostics":
+            return self.reply(200, self.panel.diagnostic_snapshot())
         if path in ("/api/sensors/history", "/api/energy/history"):
             params = parse_qs(urlsplit(self.path).query)
             period = params.get("period", ["day"])[0]
@@ -1143,6 +1436,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"system": False})
         if path == "/api/integrations":
             return self.reply(200, self.panel.integrations())
+        if path == "/api/go2rtc":
+            return self.reply(200, self.go2rtc_status())
+        if (path in ("/go2rtc-preview", "/go2rtc-preview/stream.html")
+                and not self.panel.demo and self.panel.go2rtc.simulated_ready):
+            page = (
+                "<!doctype html><html lang='es'><meta charset='utf-8'><title>Visor de prueba</title>"
+                "<body style='background:#101b2a;color:#fff;font:1rem system-ui;padding:1rem'>"
+                "<h1>Cámara de prueba</h1><p>Visor simulado de go2rtc · Fuente entrada</p></body></html>"
+            )
+            return self.respond(200, page.encode(), "text/html")
         if path in ("/api/light", "/api/plug"):
             key = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
             return self.reply_device_controls(path[5:], key)
@@ -1203,6 +1506,12 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError):
             return self.reply(400, {"error": "Solicitud no válida"})
         try:
+            if path == "/api/diagnostics":
+                event = data.get("event")
+                if not isinstance(event, str) or event not in BROWSER_DIAGNOSTICS:
+                    return self.reply(400, {"error": "Evento de diagnóstico no válido."})
+                self.panel.record_event("warning", *BROWSER_DIAGNOSTICS[event])
+                return self.reply(200, {"ok": True})
             if path == "/api/panel-mode":
                 try:
                     self.panel.change_mode(data.get("mode"), self.headers.get("X-Upic-Mode"))
@@ -1299,6 +1608,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, self.panel.save_connection(data))
                 except ValueError as error:
                     return self.reply(400, {"error": str(error)})
+            if path == "/api/go2rtc":
+                try:
+                    if self.panel.demo:
+                        raise ValueError("Cambia a modo Real para instalar go2rtc.")
+                    self.panel.go2rtc.install()
+                except BlockingIOError as error:
+                    return self.reply(409, {"error": str(error)})
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
+                self.panel.record_event("info", "Integraciones",
+                                        "Flujo de instalación de go2rtc simulado." if self.panel.go2rtc.simulate
+                                        else "go2rtc instalado o activado en la Raspberry Pi.")
+                return self.reply(200, self.go2rtc_status())
             if path == "/api/integrations/discover":
                 try:
                     return self.reply(200, self.panel.discover_integrations(data.get("plugin")))
@@ -1338,8 +1660,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, {"error": str(error)})
         except FileNotFoundError as error:
             return self.reply(503, {"error": str(error)})
-        except Exception as error:
-            print(f"{path}: {type(error).__name__}", flush=True)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception:
             return self.reply(502, {"error": "No se pudo completar la operación"})
         self.reply(404, {"error": "Acción no disponible"})
 
@@ -1351,8 +1674,7 @@ class Handler(BaseHTTPRequestHandler):
             result = self.panel.card_controls(key, action, confirmed)
         except ValueError as error:
             return self.reply(400, {"error": str(error)})
-        except Exception as error:
-            print(f"Tarjeta: {type(error).__name__}", flush=True)
+        except Exception:
             return self.reply(502, {"error": "No se pudo confirmar el estado del dispositivo."})
         if result is None:
             return self.reply(404, {"error": "Tarjeta no disponible."})
@@ -1364,8 +1686,7 @@ class Handler(BaseHTTPRequestHandler):
             result = self.panel.device_controls(kind, key, change)
         except ValueError as error:
             return self.reply(400, {"error": str(error)})
-        except Exception as error:
-            print(f"{kind}: {type(error).__name__}", flush=True)
+        except Exception:
             return self.reply(502, {"error": f"No se pudo comunicar con {label}. Comprueba su conexión."})
         if result is None:
             return self.reply(404, {"error": "Dispositivo no disponible."})
@@ -1394,8 +1715,7 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, UnicodeError):
                 return self.reply(400, {"error": "La lista de escenas de voz no es válida."})
             return self.reply(200, self.panel.voice_command(audio, mime, key=key, scenes=scenes))
-        except Exception as error:
-            print(f"Voz: {type(error).__name__}", flush=True)
+        except Exception:
             return self.reply(502, {"error": "No se pudo consultar la API de OpenAI."})
         finally:
             self.panel.voice_lock.release()
@@ -1406,6 +1726,8 @@ def main():
     parser.add_argument("--version", action="version", version=f"kenoby&uppic {VERSION}")
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
     parser.add_argument("--demo", action="store_true", help="Simular sensores y dispositivos")
+    parser.add_argument("--simulate-go2rtc", action="store_true",
+                        help="Probar la instalación y el visor de go2rtc sin descargar ni ejecutar el binario")
     parser.add_argument("--allow-shutdown", action="store_true", help="Permitir apagar el equipo desde el panel")
     browser_mode = parser.add_mutually_exclusive_group()
     browser_mode.add_argument("--open-browser", action="store_true", help="Abrir el panel en el navegador")
@@ -1425,7 +1747,7 @@ def main():
     source = config_path if has_config else ROOT / "config.example.json"
     config = json.loads(source.read_text(encoding="utf-8-sig"))
     panel = Panel(config, config_path.parent, args.demo or not has_config,
-                  args.allow_shutdown, config_path, switchable=True)
+                  args.allow_shutdown, config_path, switchable=True, simulate_go2rtc=args.simulate_go2rtc)
     with ThreadingHTTPServer(("127.0.0.1", args.port), partial(Handler, panel=panel)) as server:
         port = server.server_port
         url = "http://127.0.0.1" if port == 80 else f"http://127.0.0.1:{port}"
@@ -1434,7 +1756,11 @@ def main():
         stop_history = Event()
         history_thread = Thread(target=panel.collect_sensor_history, args=(stop_history,), name="sensor-history")
         history_thread.start()
-        bluetooth_thread = Thread(target=panel.ble.run, args=(stop_history, panel.bluetooth_sensors_configured),
+        bluetooth_thread = Thread(target=panel.ble.run, args=(
+            stop_history, panel.bluetooth_sensors_configured,
+            partial(panel.record_event, "warning", "Bluetooth",
+                    "No se pudo iniciar el escáner BLE. Comprueba el adaptador y las dependencias de Bluetooth."),
+        ),
                                   name="bluetooth-sensors", daemon=True)
         bluetooth_thread.start()
         try:

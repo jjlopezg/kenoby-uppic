@@ -272,6 +272,7 @@
       refreshStatus();
     } catch (error) {
       if (token === attempt) {
+        reportDiagnostic(error.name === "NotAllowedError" ? "microphone-denied" : "microphone-unavailable");
         const detail = error.name === "NotAllowedError" ? "El navegador no ha permitido el micrófono. Revisa el permiso del sitio y vuelve a calibrar." :
           ["NotFoundError", "OverconstrainedError"].includes(error.name) ? "micrófono desconectado" : error.message;
         stop(detail || "micrófono no disponible");

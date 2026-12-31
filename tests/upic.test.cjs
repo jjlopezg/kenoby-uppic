@@ -1,10 +1,87 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { once } = require("node:events");
+const { tmpdir } = require("node:os");
+const { mkdtemp, writeFile, rm, rmdir } = require("node:fs/promises");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const { chromium } = require("playwright");
 const Upic = require("../upic.js");
+
+test("Instala go2rtc simulado en modo Real y guarda la cámara", { timeout: 20000 }, async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), "upic-go2rtc-browser-"));
+  const config = path.join(directory, "config.json");
+  await writeFile(config, JSON.stringify({ devices: [], sensors: [] }));
+  const server = spawn(process.env.PYTHON || "python",
+    ["-B", "panel.py", "--config", config, "--port", "0", "--simulate-go2rtc"],
+    { cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    const closed = once(server, "close");
+    if (server.kill()) await closed;
+    await rm(config, { force: true });
+    await rmdir(directory);
+  });
+  const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
+  const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(base);
+  assert.equal(await page.locator("html").getAttribute("data-panel-mode"), "real");
+  await page.tap("#home-menu");
+  await page.tap("#open-settings");
+  await page.tap('[data-section="integration-settings"]');
+  await page.tap("#go2rtc-install");
+  await page.getByText("Instalación simulada.", { exact: false }).waitFor();
+  await page.tap("#go2rtc-add-camera");
+  await page.fill("#connect-label", "Cámara Xiaomi de prueba");
+  assert.equal(await page.inputValue("#connect-stream"), "entrada");
+  await page.getByRole("button", { name: "Probar visor" }).tap();
+  await page.frameLocator("#camera-view iframe").getByText("Visor simulado de go2rtc", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Cerrar cámara" }).tap();
+  await page.getByRole("button", { name: "Guardar dispositivo" }).tap();
+  await page.getByRole("button", { name: "Editar Cámara Xiaomi de prueba" }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("Conserva el foco al actualizar una tarjeta y permite probar una cámara en Demo",
+  { timeout: 20000 }, async t => {
+    const config = path.join(tmpdir(), `upic-browser-test-${process.pid}.json`);
+    const server = spawn(process.env.PYTHON || "python",
+      ["-B", "panel.py", "--config", config, "--demo", "--port", "0"],
+      { cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+    t.after(() => server.kill());
+    const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+    const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+    let updated = false;
+    await page.route("**/api/panel", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.devices.find(item => item.id === "luz-salon").on = updated;
+      await route.fulfill({ response, json });
+    });
+    await page.goto(base);
+    const toggle = page.getByRole("switch", { name: /Luz Yeelight/ });
+    await toggle.focus();
+    await toggle.evaluate(element => { window.toggleBefore = element; });
+    updated = true;
+    await page.evaluate(() => refresh());
+    assert.equal(await toggle.getAttribute("aria-checked"), "true");
+    assert.equal(await toggle.evaluate(el => el === window.toggleBefore && el === document.activeElement), true);
+
+    await page.tap("#home-menu");
+    await page.tap("#open-settings");
+    await page.tap('[data-section="device-settings"]');
+    await page.tap("#add-device");
+    await page.tap('[data-device-kind="camera"]');
+    await page.fill("#connect-label", "Cámara Xiaomi");
+    await page.getByRole("button", { name: "Probar visor" }).tap();
+    await page.getByText("Directo simulado · Modo Demo").waitFor();
+  });
 
 // Non-musical test signals. Never use a real microphone, external radio or API key.
 function signal(kind, length = 20) {
@@ -67,6 +144,10 @@ test("Upic en Chrome con micrófono simulado y AudioWorklet real", { timeout: 50
     const req = route.request(), url = new URL(req.url());
     if (url.origin !== base) return route.abort();
     if (url.pathname === "/api/voice") return route.fulfill({ json: { available } });
+    if (url.pathname === "/api/voice/key" && req.method() === "POST") {
+      available = true;
+      return route.fulfill({ json: { available, source: "settings" } });
+    }
     if (req.method() === "POST") {
       sent.push({ path: url.pathname, data: req.postDataBuffer() });
       return route.fulfill({ json: { action: "volume", operation: "set", level: 37 } });
@@ -140,10 +221,10 @@ test("Upic en Chrome con micrófono simulado y AudioWorklet real", { timeout: 50
   await say("wake");
   await waitMessage("reconocido");
   await page.tap("#voice-test");
-  await page.tap("#voice-enabled");
-  await waitMessage("Falta la clave de OpenAI");
+  assert.equal(await page.locator("#voice-enabled").isDisabled(), true);
   assert.equal(await page.isChecked("#voice-enabled"), false);
-  available = true;
+  await page.fill("#voice-key", "clave-ficticia-de-prueba");
+  await page.tap("#voice-key-save");
   await page.check("#voice-enabled");
   await waitMessage("Esperando «Taller»");
   await say("other");

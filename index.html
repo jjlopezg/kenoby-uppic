@@ -29,6 +29,7 @@
     <symbol id="icon-power" viewBox="0 0 24 24"><path d="M12 2v10M6.5 5.5a8.5 8.5 0 1 0 11 0"/></symbol>
     <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="icon-device" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12h6"/></symbol>
+    <symbol id="icon-log" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8m-8 4h5"/></symbol>
     <symbol id="icon-wifi" viewBox="0 0 24 24"><path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0m-11 4a6 6 0 0 1 8 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/></symbol>
     <symbol id="icon-bluetooth" viewBox="0 0 24 24"><path d="M12 3v18l6-5L6 7m6-4 6 5-12 9"/></symbol>
     <symbol id="icon-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/></symbol>
@@ -257,6 +258,9 @@
         <button type="button" data-section="system-settings" aria-controls="system-settings">
           <span class="settings-icon" data-tint="green" data-icon="device"></span><span>Información de la Pi</span>
         </button>
+        <button type="button" data-section="diagnostic-settings" aria-controls="diagnostic-settings">
+          <span class="settings-icon" data-tint="amber" data-icon="log"></span><span>Registro</span>
+        </button>
         <button type="button" data-section="scene-settings" aria-controls="scene-settings">
           <span class="settings-icon" data-tint="violet" data-icon="star"></span><span>Escenas</span>
         </button>
@@ -400,6 +404,15 @@
       </section>
       <section class="settings-section" id="integration-settings" aria-label="Integraciones" hidden>
         <p>Guarda aquí las conexiones que puedes reutilizar en varios equipos. Para añadir un equipo, abre Dispositivos.</p>
+        <section class="device-add-option" aria-labelledby="go2rtc-install-title">
+          <h2 id="go2rtc-install-title">Servidor de cámaras go2rtc</h2>
+          <output id="go2rtc-install-status" aria-live="polite"></output>
+          <div class="field-row">
+            <button type="button" id="go2rtc-install" hidden>Instalar go2rtc</button>
+            <a id="go2rtc-setup" target="_blank" rel="noopener noreferrer" hidden>Abrir configuración de go2rtc</a>
+            <button type="button" id="go2rtc-add-camera" hidden>Añadir cámara</button>
+          </div>
+        </section>
         <div class="field-row">
           <label for="connection-plugin">Nueva conexión</label>
           <select id="connection-plugin"></select>
@@ -461,6 +474,21 @@
         <dl id="system-info"></dl>
         <div class="field-row"><button type="button" id="refresh-system">Actualizar información</button></div>
         <output id="system-message" aria-live="polite"></output>
+      </section>
+      <section class="settings-section" id="diagnostic-settings" aria-label="Registro del panel" hidden>
+        <small class="integration-hint">Eventos de esta sesión. El registro se reinicia al cerrar el servidor.</small>
+        <div class="field-row diagnostic-tools">
+          <label for="diagnostic-level">Mostrar</label>
+          <select id="diagnostic-level">
+            <option value="all">Todos</option>
+            <option value="error">Errores</option>
+            <option value="warning">Avisos</option>
+            <option value="info">Información</option>
+          </select>
+          <button type="button" id="refresh-diagnostics">Actualizar</button>
+        </div>
+        <output id="diagnostic-message" aria-live="polite"></output>
+        <ul id="diagnostic-events" aria-label="Eventos recientes"></ul>
       </section>
     </div>
   </dialog>

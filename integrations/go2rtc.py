@@ -7,7 +7,9 @@ ID = "go2rtc"
 LABEL = "Cámara · go2rtc"
 CONNECTION_LABEL = "Servidor go2rtc"
 KIND = "camera"
-HELP = "Configura primero la cámara en go2rtc. Selecciona un servidor guardado y escribe el nombre de la fuente, o pega la URL del visor."
+HELP = ("Para una cámara Xiaomi, comprueba el modelo y configura su fuente en go2rtc. "
+        "Después elige un servidor guardado y escribe el nombre de esa fuente, o pega la URL del visor. "
+        "En modo Demo puedes probar un directo simulado dejando la URL vacía.")
 DOCUMENTATION = {"label": "Modelos Xiaomi compatibles con go2rtc",
                  "url": "https://github.com/AlexxIT/go2rtc/blob/master/internal/xiaomi/DEVICES.md"}
 FIELDS = [
@@ -15,7 +17,7 @@ FIELDS = [
     {"id": "stream", "label": "Nombre de la fuente en go2rtc", "placeholder": "entrada",
      "maxLength": 80, "when": "connection", "demo": True},
     {"id": "viewer", "label": "URL del visor", "type": "url", "maxLength": 512,
-     "placeholder": "http://127.0.0.1:1984/stream.html?src=entrada", "when": "direct", "demo": True},
+     "placeholder": "http://127.0.0.1:1984/stream.html?src=entrada", "when": "direct", "demo": True, "demoOptional": True},
 ]
 CONNECTION_FIELDS = [
     {"id": "host", "label": "URL base de go2rtc", "type": "url",
@@ -58,8 +60,10 @@ def device_config(data, demo):
         stream = stream.strip()
         viewer = viewer_url(f"{host}/stream.html?{urlencode({'src': stream})}").geturl()
         return {"host": host, "stream": stream, "model": model.strip(), "viewer": viewer}
-    return {"host": None, "stream": None, "model": model.strip(),
-            "viewer": viewer_url(data.get("viewer")).geturl()}
+    viewer = data.get("viewer")
+    if demo and not viewer:
+        return {"host": None, "stream": None, "model": model.strip(), "viewer": None}
+    return {"host": None, "stream": None, "model": model.strip(), "viewer": viewer_url(viewer).geturl()}
 
 
 def identity(config):

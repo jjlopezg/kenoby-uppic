@@ -7,6 +7,10 @@ const small = matchMedia("(max-width: 600px)");
 const catalog = new Map();
 const pending = new Set();
 const removedDeviceIds = new Set();
+const visibleCardNodes = new Map();
+const visibleSensorNodes = new Map();
+const sensorNumber = new Intl.NumberFormat("es", { maximumFractionDigits: 1 });
+const lastSeenFormat = new Intl.DateTimeFormat("es", { dateStyle: "short", timeStyle: "short" });
 let configuredCameras = new Map();
 const shortcutTargets = {
   ictest: ["ICTest", "lab"],
@@ -40,6 +44,8 @@ let toastTimer;
 let pointerStart;
 let cardSwipeUntil = 0;
 let refreshing = false;
+let protectedReads;
+let nextConnectionRefresh = 0;
 let bluetoothAvailable = false;
 
 function node(tag, name, content) {
@@ -65,6 +71,44 @@ function button(text, fn, className = "") {
   el.type = "button";
   el.addEventListener("click", fn);
   return el;
+}
+
+function updateText(element, text) {
+  if (element.textContent !== text) element.textContent = text;
+}
+
+function syncVisibleNodes(container, entries, nodes, keyFor, create, update) {
+  const active = document.activeElement;
+  const label = container.contains(active) ? active.getAttribute("aria-label") : null;
+  const ids = new Set(entries.map(entry => entry.id));
+  for (const [id, { element }] of nodes) {
+    if (!ids.has(id)) {
+      element.remove();
+      nodes.delete(id);
+    }
+  }
+  entries.forEach((entry, index) => {
+    const key = keyFor(entry);
+    let current = nodes.get(entry.id);
+    if (current?.key !== key) {
+      const element = create(entry);
+      current?.element.replaceWith(element);
+      current = { key, element };
+      nodes.set(entry.id, current);
+    }
+    if (container.children[index] !== current.element) {
+      container.insertBefore(current.element, container.children[index] ?? null);
+    }
+    update(current.element, entry);
+  });
+  if (label && document.activeElement !== active) {
+    [...container.querySelectorAll("button")].find(control => control.getAttribute("aria-label") === label)
+      ?.focus({ preventScroll: true });
+  }
+}
+
+function lastSeenText(value) {
+  return value ? `Última respuesta: ${lastSeenFormat.format(new Date(value))}` : "";
 }
 
 function notify(message) {
@@ -96,6 +140,22 @@ async function request(path, data) {
   const result = await res.json();
   if (!res.ok) throw new Error(result.error || "No se pudo completar la operación.");
   return result;
+}
+
+function reportDiagnostic(event) {
+  request("/api/diagnostics", { event }).catch(() => {});
+}
+
+function startDeviceUpdate(id) {
+  pending.add(id);
+  protectedReads?.add(id);
+}
+
+function updateDevicePower(id, on) {
+  const card = catalog.get(id);
+  if (card && on != null) {
+    catalog.set(id, { ...card, on, status: "", loading: false, offline: false, lastSeen: undefined });
+  }
 }
 
 function persist() {
@@ -137,25 +197,32 @@ function visibleSensors() {
 }
 
 function renderSensors() {
-  const number = new Intl.NumberFormat("es", { maximumFractionDigits: 1 });
-  const active = document.activeElement?.closest("#sensors .sensor")?.dataset.id;
-  const focusSensor = id => [...$("sensors").children].find(control => control.dataset.id === id)?.focus({ preventScroll: true });
-  $("sensors").replaceChildren(...visibleSensors().map(entry => {
+  const container = $("sensors");
+  const entries = visibleSensors().map(entry => {
     const sensor = sensorSources.get(entry.source);
-    const label = entry.label || sensor?.label || "Sensor no disponible";
-    const value = sensor?.value == null ? "—" : `${number.format(sensor.value)} ${sensor.unit}`;
-    const sensorBox = button("", () => sensorHistory.openSensor(entry.source, sensor, label, () => focusSensor(entry.id)), "sensor");
-    sensorBox.disabled = !sensor;
+    return { ...entry, sensor, label: entry.label || sensor?.label || "Sensor no disponible",
+      glyph: entry.icon || sensor?.icon || "device" };
+  });
+  syncVisibleNodes(container, entries, visibleSensorNodes, entry => JSON.stringify([entry.source, entry.label, entry.glyph]),
+    entry => {
+    const sensorBox = button("", () => sensorHistory.openSensor(entry.source, sensorSources.get(entry.source),
+      entry.label, () => visibleSensorNodes.get(entry.id)?.element.focus({ preventScroll: true })), "sensor");
     sensorBox.dataset.id = entry.id;
     sensorBox.setAttribute("aria-haspopup", "dialog");
-    sensorBox.setAttribute("aria-label", `Ver historial de ${label} · ${value}`);
     const reading = node("span");
-    reading.append(node("span", "sensor-label", label), node("span", "sensor-value", value));
-    sensorBox.append(icon(entry.icon || sensor?.icon || "device"), reading);
+    reading.append(node("span", "sensor-label", entry.label), node("span", "sensor-value"));
+    sensorBox.append(icon(entry.glyph), reading);
     return sensorBox;
-  }));
-  $("sensors").hidden = !$("sensors").children.length;
-  if (active) focusSensor(active);
+  }, (sensorBox, { sensor, label }) => {
+    const value = sensor?.value == null ? "—" : `${sensorNumber.format(sensor.value)} ${sensor.unit}`;
+    const status = sensor?.offline ? ["Sin conexión", lastSeenText(sensor.lastSeen)].filter(Boolean).join(" · ") : "";
+    updateText(sensorBox.querySelector(".sensor-value"), value);
+    if (sensorBox.disabled !== !sensor) sensorBox.disabled = !sensor;
+    if (sensorBox.title !== status) sensorBox.title = status;
+    const description = [`Ver historial de ${label}`, value, status].filter(Boolean).join(" · ");
+    if (sensorBox.getAttribute("aria-label") !== description) sensorBox.setAttribute("aria-label", description);
+  });
+  container.hidden = !entries.length;
   if (typeof sensorHistory !== "undefined") sensorHistory.updateSensors(sensorSources);
 }
 
@@ -359,11 +426,6 @@ function showDeviceControls(card) {
     }
   }, 8000);
 
-  function setCardPower(on) {
-    const saved = catalog.get(card.id);
-    if (saved && on !== null) catalog.set(card.id, { ...saved, on, status: "" });
-  }
-
   function paint() {
     if (!open || !dialog.open || !state) return;
     const focus = fields.contains(document.activeElement) ? document.activeElement.id : "";
@@ -466,7 +528,7 @@ function showDeviceControls(card) {
     if (busy || pending.has(card.id)) return;
     updateVersion++;
     busy = true;
-    pending.add(card.id);
+    startDeviceUpdate(card.id);
     for (const field of fields.querySelectorAll("button, input, select")) field.disabled = true;
     refreshEnergy.disabled = true;
     output.textContent = change === undefined ? "Consultando dispositivo…" : "Aplicando ajuste…";
@@ -474,10 +536,10 @@ function showDeviceControls(card) {
       if (change === null) {
         const power = await request("/api/power", { id: card.id, on: !state.on });
         state.on = power.on;
-        setCardPower(power.on);
+        updateDevicePower(card.id, power.on);
       }
       state = change ? await request(endpoint, { id: card.id, ...change }) : await request(path);
-      setCardPower(state.on);
+      updateDevicePower(card.id, state.on);
       if (open && dialog.open) {
         output.textContent = state.on == null ? "Configura el dispositivo en Ajustes → Dispositivos." :
           state.demo ? "Modo Demo" : "";
@@ -496,7 +558,6 @@ function showDeviceControls(card) {
 
 function renderCard(card) {
   const tile = node("article", "card");
-  tile.dataset.on = String(card.on === true);
   if (card.kind === "scene") return renderSceneCard(tile, card);
   const glyph = icon(card.kind === "app" ? shortcutTargets[card.app][1] :
     card.cardType?.icon ?? (card.kind === "switch" ? "power" : card.kind), "device-icon");
@@ -504,47 +565,85 @@ function renderCard(card) {
   const camera = card.kind === "camera";
   const actionable = card.cardType?.view === "actions";
   const sensor = card.cardType?.view === "sensor";
-  const measurements = sensor ? [...sensorSources].filter(([, reading]) => reading.device_id === card.id) : [];
   if (camera || actionable || sensor || card.kind === "light" || card.kind === "plug") {
     const open = button("", event => {
       if (event.detail === 0 || performance.now() >= cardSwipeUntil) {
-        if (camera) showCamera(card);
-        else if (actionable) showActionCard(card);
-        else if (sensor && measurements.length) sensorHistory.openSensorGroup(measurements, card.label, () => restoreCardFocus(card.id));
-        else if (sensor) notify("Todavía no hay lecturas de este sensor.");
-        else showDeviceControls(card);
+        const latest = catalog.get(card.id);
+        if (camera) showCamera(latest);
+        else if (actionable) showActionCard(latest);
+        else if (sensor) {
+          const measurements = sensorMeasurements(card.id);
+          if (measurements.length) sensorHistory.openSensorGroup(measurements, latest.label, () => restoreCardFocus(card.id));
+          else notify("Todavía no hay lecturas de este sensor.");
+        } else showDeviceControls(latest);
       }
     }, "device-card-open");
     open.dataset.id = card.id;
     open.setAttribute("aria-haspopup", "dialog");
     open.setAttribute("aria-label", "Controles de " + card.label);
-    open.disabled = pending.has(card.id);
     open.append(glyph, title);
     if (camera) open.append(node("span", "card-open", "Ver directo"));
     tile.append(open);
   } else {
     tile.append(glyph, title);
   }
-  if (actionable && card.status) tile.append(node("p", "card-status", card.status));
-  if (sensor) {
-    const values = measurements.filter(([, reading]) => reading.value != null).slice(0, 2)
-      .map(([, reading]) => `${reading.value.toLocaleString("es")} ${reading.unit}`);
-    tile.append(node("div", "card-status", values.join(" · ") || "Esperando lecturas"));
+  if (camera) return tile;
+  if (actionable || sensor) {
+    tile.append(node("div", "card-status"));
+    return tile;
   }
-  if (camera || actionable || sensor) return tile;
   if (card.kind === "app") {
     tile.append(button("Abrir", () => launch(card.app), "card-open"));
     return tile;
   }
-  const toggle = button("", () => changePower(card), "switch");
+  const toggle = button("", () => changePower(catalog.get(card.id)), "switch");
   toggle.setAttribute("role", "switch");
   toggle.setAttribute("aria-label", card.label);
-  toggle.setAttribute("aria-checked", String(card.on === true));
-  toggle.disabled = card.on == null || pending.has(card.id);
   toggle.append(node("span", "track"));
   tile.append(toggle);
-  if (card.status) tile.append(node("div", "card-status", card.status));
+  tile.append(node("div", "card-status"));
   return tile;
+}
+
+function sensorMeasurements(id) {
+  return [...sensorSources].filter(([, reading]) => reading.device_id === id);
+}
+
+function updateCard(tile, card) {
+  const on = String(card.on === true);
+  if (tile.dataset.on !== on) tile.dataset.on = on;
+  if (card.kind === "scene") {
+    const activate = tile.querySelector("button");
+    const running = runningScenes.has(card.id);
+    if (activate.disabled !== running) activate.disabled = running;
+    updateText(activate, running ? "Aplicando…" : "Activar");
+    return;
+  }
+  const busy = pending.has(card.id);
+  const open = tile.querySelector(".device-card-open");
+  if (open && open.disabled !== busy) open.disabled = busy;
+  const toggle = tile.querySelector(".switch");
+  if (toggle) {
+    if (toggle.getAttribute("aria-checked") !== on) toggle.setAttribute("aria-checked", on);
+    const disabled = card.on == null || busy;
+    if (toggle.disabled !== disabled) toggle.disabled = disabled;
+  }
+  const status = tile.querySelector(".card-status");
+  if (!status) return;
+  let text = card.status || (card.loading ? "Consultando…" : "");
+  let lastSeen = card.lastSeen;
+  if (card.cardType?.view === "sensor") {
+    const measurements = sensorMeasurements(card.id).map(([, reading]) => reading);
+    const current = measurements.filter(reading => reading.value != null).slice(0, 2);
+    text = current.map(reading => `${sensorNumber.format(reading.value)} ${reading.unit}`).join(" · ");
+    if (!text) {
+      text = measurements.some(reading => reading.offline) ? "Sin lecturas recientes" : "Esperando lecturas";
+      lastSeen = measurements.map(reading => reading.lastSeen).filter(Boolean).sort().at(-1);
+    }
+  }
+  const detail = [text, lastSeenText(lastSeen)].filter(Boolean).join(" · ");
+  updateText(status, detail);
+  if (status.hidden !== !detail) status.hidden = !detail;
 }
 
 function showActionCard(card) {
@@ -572,7 +671,10 @@ function showActionCard(card) {
   async function update(action) {
     if (!open || !dialog.open || busy) return;
     busy = true;
-    if (action) for (const control of controls.children) control.disabled = true;
+    if (action) {
+      startDeviceUpdate(card.id);
+      for (const control of controls.children) control.disabled = true;
+    }
     try {
       const state = action ? await request(path, { id: card.id, action: action.id, confirmed: action.confirm }) :
         await request(path + "?id=" + encodeURIComponent(card.id));
@@ -580,7 +682,8 @@ function showActionCard(card) {
       stateLabel.textContent = state.status;
       const saved = catalog.get(card.id);
       if (saved && state.status !== saved.status) {
-        catalog.set(card.id, { ...saved, status: state.status });
+        protectedReads?.add(card.id);
+        catalog.set(card.id, { ...saved, status: state.status, loading: false, offline: false, lastSeen: undefined });
         renderCards();
       }
       readings.replaceChildren(...(state.readings ?? []).flatMap(reading =>
@@ -606,7 +709,9 @@ function showActionCard(card) {
         output.textContent = error.message;
       }
     } finally {
+      if (action) pending.delete(card.id);
       busy = false;
+      if (action) renderCards();
     }
   }
   update();
@@ -630,40 +735,45 @@ function renderCards() {
   const size = small.matches ? 4 : 8;
   const total = pageCount();
   page = Math.min(page, total - 1);
-  const cards = activeSpace().cards.map(id => catalog.get(id)).filter(Boolean)
-    .slice(page * size, (page + 1) * size);
+  const cards = activeSpace().cards.filter(id => catalog.has(id)).slice(page * size, (page + 1) * size)
+    .map(id => ({ ...catalog.get(id), id }));
   const columns = small.matches ? Math.min(2, cards.length || 1) :
     cards.length > 4 ? Math.ceil(cards.length / 2) : cards.length || 1;
   const rows = Math.max(1, Math.ceil(cards.length / columns));
-  grid.style.setProperty("--columns", columns);
-  grid.style.setProperty("--rows", rows);
-  grid.dataset.compact = String(rows > 1);
-  const focused = grid.contains(document.activeElement) ? document.activeElement.getAttribute("aria-label") : null;
-  if (cards.length) {
-    grid.replaceChildren(...cards.map(renderCard));
-  } else {
+  if (grid.style.getPropertyValue("--columns") !== String(columns)) grid.style.setProperty("--columns", columns);
+  if (grid.style.getPropertyValue("--rows") !== String(rows)) grid.style.setProperty("--rows", rows);
+  if (grid.dataset.compact !== String(rows > 1)) grid.dataset.compact = String(rows > 1);
+  const placeholder = grid.querySelector(".empty");
+  if (cards.length) placeholder?.remove();
+  syncVisibleNodes(grid, cards, visibleCardNodes, card => card.kind === "scene" ? JSON.stringify(card) :
+    JSON.stringify([card.kind, card.label, card.app, card.cardType]), renderCard, updateCard);
+  if (!cards.length && !placeholder) {
     const empty = node("div", "card empty");
     empty.append(node("p", "", "Aún no hay tarjetas en este espacio."),
       button("Añadir tarjetas", openSettings));
-    grid.replaceChildren(empty);
+    grid.append(empty);
   }
-  if (focused) [...grid.querySelectorAll("button")].find(el => el.getAttribute("aria-label") === focused)?.focus();
-  const dots = Array.from({ length: total }, (_, index) => {
-    const dot = button("", () => selectPage(index));
-    dot.setAttribute("aria-label", `Página ${index + 1} de ${total}`);
-    if (index === page) dot.setAttribute("aria-current", "page");
-    return dot;
-  });
-  $("pages").replaceChildren(...dots);
+  const pages = $("pages");
+  if (pages.children.length !== total) {
+    pages.replaceChildren(...Array.from({ length: total }, (_, index) => {
+      const dot = button("", () => selectPage(index));
+      dot.setAttribute("aria-label", `Página ${index + 1} de ${total}`);
+      return dot;
+    }));
+  }
+  for (const [index, dot] of [...pages.children].entries()) {
+    if (index === page && !dot.hasAttribute("aria-current")) dot.setAttribute("aria-current", "page");
+    else if (index !== page && dot.hasAttribute("aria-current")) dot.removeAttribute("aria-current");
+  }
 }
 
 async function changePower(card) {
   if (pending.has(card.id)) return;
-  pending.add(card.id);
+  startDeviceUpdate(card.id);
   renderCards();
   try {
     const result = await request("/api/power", { id: card.id, on: !card.on });
-    catalog.set(card.id, { ...card, on: result.on, status: "" });
+    updateDevicePower(card.id, result.on);
   } catch (error) {
     notify(error.message);
   } finally {
@@ -675,17 +785,23 @@ async function changePower(card) {
 async function refresh() {
   if (refreshing) return;
   refreshing = true;
-  refreshNetwork();
-  refreshBluetoothStatus();
-  // A poll started during a switch command must not overwrite that update.
-  const inFlight = new Set(pending);
+  if (Date.now() >= nextConnectionRefresh) {
+    nextConnectionRefresh = Date.now() + 8000;
+    refreshNetwork();
+    refreshBluetoothStatus();
+  }
+  // Protect commands that were active at any point during this request.
+  protectedReads = new Set(pending);
+  let delay = 8000;
   try {
     const result = await request("/api/panel");
+    if (result.pendingReadings) delay = 1000;
     const versionLabel = $("panel-version");
     versionLabel.hidden = typeof result.version !== "string";
     if (!versionLabel.hidden) versionLabel.textContent = "v" + result.version;
     for (const device of result.devices) {
-      if (!inFlight.has(device.id) && !pending.has(device.id) && !removedDeviceIds.has(device.id)) {
+      if (!protectedReads.has(device.id) && !removedDeviceIds.has(device.id)
+          && (!device.loading || !catalog.has(device.id))) {
         catalog.set(device.id, device);
       }
     }
@@ -718,7 +834,8 @@ async function refresh() {
     notify(error.message);
   } finally {
     refreshing = false;
-    setTimeout(refresh, 8000);
+    protectedReads = undefined;
+    setTimeout(refresh, delay);
   }
 }
 
@@ -782,6 +899,7 @@ function showSettingsSection(id) {
   if (id === "integration-settings") refreshIntegrations();
   if (id === "sensor-settings") renderSensorSettings();
   if (id === "system-settings") refreshSystemInfo();
+  if (id === "diagnostic-settings") refreshDiagnostics();
   if (id === "scene-settings") renderSceneSettings();
 }
 
@@ -1115,11 +1233,11 @@ function addHostDiscovery(plugin, host, field) {
 
 function connectDevice(plugin, device = {}, editing = false, goBack) {
   const { demo, connections } = integrationState;
+  const supportedKinds = plugin.deviceKinds ?? [plugin.kind];
   const camera = plugin.kind === "camera";
   const actionCard = integrationState.deviceTypes?.some(type => type.id === plugin.kind && type.view === "actions");
   const sensorCard = integrationState.deviceTypes?.some(type => type.id === plugin.kind && type.view === "sensor");
-  const fixedDeviceKind = (device.modeChange && device.kind !== "device") ||
-    ["light", "plug", "switch"].includes(device.addKind);
+  const fixedDeviceKind = Boolean(device.modeChange && device.kind !== "device");
   const requireTest = !editing || Boolean(device.verifyConnection || device.modeChange || device.replacementDriver === plugin.id);
   const demoNotice = panelMode === "demo" ? "Cambia a modo Real para guardar la conexión." : "";
   showDeviceStep("connect", editing);
@@ -1139,6 +1257,13 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
     section.append(link);
   }
   const profiles = connections.filter(item => item.driver === plugin.connectionDriver);
+  const cameraProvider = camera && integrationState.connectionProviders.find(item => item.id === plugin.connectionDriver);
+  if (cameraProvider && !profiles.length && !demo) {
+    section.append(button("Configurar servidor go2rtc", () => {
+      showSettingsSection("integration-settings");
+      editConnection(cameraProvider);
+    }, "quiet"));
+  }
   let profile;
   const controls = new Map();
   if (plugin.connectionDriver) {
@@ -1148,7 +1273,7 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
     profile = appendIntegrationField(form, { id: "connection_id", label: "Conexión", options },
       "connect", device.connection_id ?? "").control;
     profile.required = false;
-    if ((plugin.browse || camera) && requireTest && profiles.length) profile.value = profiles[0].id;
+    if ((plugin.browse || camera) && requireTest && profiles.length && !profile.value) profile.value = profiles[0].id;
   }
   const advanced = node("details");
   advanced.append(node("summary", "", "Configuración avanzada"));
@@ -1158,9 +1283,21 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
     const target = field.advanced ? advancedFields : form;
     const secret = field.secret || field.type === "password";
     const value = secret ? "" : device[field.id] ?? "";
-    const fixedKind = fixedDeviceKind && field.id === "kind";
+    const typeField = field.id === "kind" && field.options;
+    const fixedKind = fixedDeviceKind && typeField;
     const descriptor = fixedKind ? { ...field, options: field.options.filter(([kind]) => kind === device.kind) } : field;
     const input = appendIntegrationField(target, descriptor, "connect", value);
+    if (typeField && !editing) {
+      const otherTypes = integrationState.deviceTypes.filter(type => !supportedKinds.includes(type.id));
+      if (otherTypes.length) {
+        const group = node("optgroup");
+        group.label = "Con otras integraciones";
+        group.disabled = true;
+        group.append(...otherTypes.map(type => new Option(type.label, type.id)));
+        input.control.append(group);
+        input.wrapper.append(button("Ver todos los tipos y métodos de conexión", showAddDevices, "quiet"));
+      }
+    }
     if (demo && field.realOnly) input.control.placeholder = "No se utiliza una credencial real en la demo";
     controls.set(field.id, { ...input, secret, field });
     if (field.discover && plugin.discovery) addHostDiscovery(plugin, input, field);
@@ -1195,7 +1332,7 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
   function payload() {
     const data = Object.fromEntries(new FormData(form));
     delete data.placement;
-    if (!data.kind && device.kind && (plugin.deviceKinds ?? [plugin.kind]).includes(device.kind)) data.kind = device.kind;
+    if (!data.kind && supportedKinds.includes(device.kind)) data.kind = device.kind;
     return { ...data, plugin: plugin.id, ...(editing ? { id: device.id } : {}),
       ...(device.modeChange ? { previous_driver: device.modeChange.driver } : {}) };
   }
@@ -1321,8 +1458,9 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
       choices.replaceChildren();
       try {
         const { devices } = await request("/api/integrations/browse", payload());
-        const domain = device.addKind === "light" ? "light." :
-          ["plug", "switch"].includes(device.addKind) ? "switch." : "";
+        const kind = payload().kind;
+        const domain = kind === "light" ? "light." :
+          ["plug", "switch"].includes(kind) ? "switch." : "";
         const matches = devices.filter(item => !domain || item.id.startsWith(domain));
         for (const item of matches) {
           const row = node("li", "field-row");
@@ -1358,7 +1496,7 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
   if (plugin.alternate && !editing) {
     const alternate = integrationState.plugins.find(item => item.id === plugin.alternate.id);
     if (alternate) actions.append(button(plugin.alternate.label, () =>
-      connectDevice(alternate, { label: name.value, kind: device.kind, addKind: device.addKind }), "quiet"));
+      connectDevice(alternate, { label: name.value, kind: payload().kind }), "quiet"));
   }
   form.append(actions, result);
   form.addEventListener("submit", async event => {
@@ -1382,6 +1520,7 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
       } else {
         saved = await request("/api/integrations", fields);
       }
+      protectedReads?.add(saved.id);
       catalog.set(saved.id, saved);
       const space = spaces?.find(item => item.id === placement?.value);
       if (space && !space.cards.includes(saved.id)) {
@@ -1438,18 +1577,22 @@ function deviceType(kind) {
 }
 
 function renderDeviceTypes() {
-  const types = (integrationState.deviceTypes ?? []).filter(type => type.view !== "sensor" || bluetoothAvailable);
+  const types = integrationState.deviceTypes ?? [];
   $("device-type-picker").replaceChildren(...types.map(type => {
     const control = button(type.label, () => {
       manualDeviceKind = type.id;
       const methods = integrationState.plugins.filter(plugin => (plugin.deviceKinds ?? [plugin.kind]).includes(type.id));
       renderDeviceTypes();
-      if (methods.length === 1) connectDevice(methods[0], { kind: type.id, addKind: type.id });
+      if (methods.length === 1) connectDevice(methods[0], { kind: type.id });
       else $("manual-device-plugin").focus();
     }, "quiet");
     control.dataset.deviceKind = type.id;
     control.setAttribute("aria-pressed", String(type.id === manualDeviceKind));
     control.prepend(icon(type.icon));
+    if (type.requiresBluetooth && !bluetoothAvailable) {
+      control.disabled = true;
+      control.append(node("small", "", "Requiere adaptador Bluetooth"));
+    }
     return control;
   }));
   const matching = integrationState.plugins.filter(plugin => (plugin.deviceKinds ?? [plugin.kind]).includes(manualDeviceKind));
@@ -1556,6 +1699,7 @@ function editSavedDevice(device, editButton) {
         await request("/api/devices/rename", { id: device.id, label });
       }
       if (device.custom) cameras = cameras.map(camera => camera.id === device.id ? { ...camera, label } : camera);
+      protectedReads?.add(device.id);
       catalog.set(device.id, { ...catalog.get(device.id), id: device.id, kind: device.kind, label });
       for (const [space, checkbox] of placement) {
         if (checkbox.checked && !space.cards.includes(device.id)) space.cards.push(device.id);
@@ -1675,6 +1819,7 @@ async function refreshIntegrations() {
   $("connection-editor").replaceChildren();
   $("integration-message").textContent = "";
   if (settingsSection === "integration-settings") setSettingsBack();
+  refreshGo2RTC();
   try {
     integrationState = await request("/api/integrations");
     const providers = integrationState.connectionProviders;
@@ -1691,20 +1836,105 @@ async function refreshIntegrations() {
   }
 }
 
+let go2rtcStatus;
+let go2rtcRequest = 0;
+const go2rtcMessages = {
+  available: "Instala el servidor para conectar cámaras desde el panel.",
+  stopped: "go2rtc está instalado. Inícialo para configurar cámaras.",
+  demo: "Cambia a modo Real para instalar go2rtc.",
+  unsupported: "La instalación automática está disponible en Raspberry Pi OS desde el usuario del escritorio.",
+  occupied: "El puerto 1984 ya está en uso. Si tienes go2rtc, guarda su URL como conexión.",
+  installing: "Instalando go2rtc…",
+  unavailable: "No se pudo consultar el servicio de go2rtc.",
+};
+
+function paintGo2RTC(result) {
+  go2rtcStatus = result;
+  const ready = result.state === "ready";
+  const install = $("go2rtc-install");
+  install.hidden = !["available", "stopped"].includes(result.state);
+  install.textContent = result.state === "stopped" ? "Iniciar go2rtc" : "Instalar go2rtc";
+  const setup = $("go2rtc-setup");
+  setup.hidden = !ready;
+  $("go2rtc-add-camera").hidden = !ready;
+  if (ready) setup.href = result.host;
+  else setup.removeAttribute("href");
+  const message = ready ? (result.simulated ? "Instalación simulada. Puedes probar la fuente «entrada»." :
+    "go2rtc está activo. Añade tu cámara en su configuración antes de abrirla en Upic.") : go2rtcMessages[result.state];
+  $("go2rtc-install-status").textContent = result.simulated && result.state === "available" ?
+    "Prueba en modo Real con un instalador simulado." : message;
+  if (result.state === "installing") {
+    setTimeout(() => {
+      if (settingsSection === "integration-settings" && go2rtcStatus?.state === "installing") refreshGo2RTC();
+    }, 1000);
+  }
+}
+
+async function refreshGo2RTC() {
+  const revision = ++go2rtcRequest;
+  try {
+    const result = await request("/api/go2rtc");
+    if (revision === go2rtcRequest) paintGo2RTC(result);
+  } catch {
+    if (revision === go2rtcRequest) paintGo2RTC({ state: "unavailable" });
+  }
+}
+
+$("go2rtc-install").addEventListener("click", async () => {
+  const previous = go2rtcStatus;
+  const revision = ++go2rtcRequest;
+  paintGo2RTC({ state: "installing" });
+  try {
+    const result = await request("/api/go2rtc", {});
+    if (revision === go2rtcRequest) paintGo2RTC(result);
+  } catch (error) {
+    if (revision === go2rtcRequest) {
+      paintGo2RTC(previous);
+      $("go2rtc-install-status").textContent = error.message;
+    }
+  }
+});
+
+$("go2rtc-add-camera").addEventListener("click", async () => {
+  const setup = go2rtcStatus;
+  const action = $("go2rtc-add-camera");
+  if (setup?.state !== "ready") return;
+  action.disabled = true;
+  try {
+    const current = await request("/api/integrations");
+    let connection = current.connections.find(item => item.driver === "go2rtc" && item.host === setup.host);
+    if (!connection) {
+      connection = await request("/api/connections", { provider: "go2rtc", host: setup.host,
+        label: setup.simulated ? "go2rtc de prueba" : "go2rtc de la Pi" });
+      current.connections.push(connection);
+    }
+    if (settingsSection !== "integration-settings") return;
+    integrationState = current;
+    const plugin = current.plugins.find(item => item.id === "go2rtc");
+    showSettingsSection("device-settings");
+    connectDevice(plugin, { kind: "camera", connection_id: connection.id, stream: setup.simulated ? "entrada" : "" });
+  } catch (error) {
+    $("go2rtc-install-status").textContent = error.message;
+  } finally {
+    action.disabled = false;
+  }
+});
+
 $("add-connection").addEventListener("click", () => {
   const provider = integrationState.connectionProviders.find(item => item.id === $("connection-plugin").value);
   if (provider) editConnection(provider);
 });
-$("add-device").addEventListener("click", () => {
+function showAddDevices() {
   manualDeviceKind = "";
   renderDeviceTypes();
   showDeviceStep("find");
   $("device-find-title").focus();
-});
+}
+$("add-device").addEventListener("click", showAddDevices);
 $("manual-device-form").addEventListener("submit", event => {
   event.preventDefault();
   const plugin = integrationState.plugins.find(item => item.id === $("manual-device-plugin").value);
-  if (plugin) connectDevice(plugin, { kind: manualDeviceKind, addKind: manualDeviceKind });
+  if (plugin) connectDevice(plugin, { kind: manualDeviceKind });
 });
 $("settings").addEventListener("close", () => {
   showDeviceStep("overview");
@@ -1768,6 +1998,47 @@ async function refreshSystemInfo() {
   }
 }
 $("refresh-system").addEventListener("click", refreshSystemInfo);
+
+let diagnosticEvents = [];
+const diagnosticLevels = { error: "Error", warning: "Aviso", info: "Información" };
+const diagnosticTime = new Intl.DateTimeFormat("es", { dateStyle: "short", timeStyle: "medium" });
+
+function renderDiagnostics() {
+  const level = $("diagnostic-level").value;
+  const events = diagnosticEvents.filter(event => level === "all" || event.level === level);
+  $("diagnostic-events").replaceChildren(...events.map(event => {
+    const item = node("li", "diagnostic-event");
+    item.dataset.level = event.level;
+    const time = node("time", "", diagnosticTime.format(new Date(event.time)));
+    time.dateTime = event.time;
+    const details = [event.mode === "demo" ? "Demo" : "Real"];
+    if (event.status != null) details.push(`HTTP ${event.status}`);
+    if (event.count > 1) details.push(`${event.count} veces`);
+    const meta = node("small");
+    meta.append(time, ` · ${details.join(" · ")}`);
+    item.append(node("strong", "", `${diagnosticLevels[event.level]} · ${event.area}`),
+      node("p", "", event.message), meta);
+    return item;
+  }));
+  $("diagnostic-message").textContent = events.length ? "" : "No hay eventos de este tipo.";
+}
+
+async function refreshDiagnostics() {
+  const control = $("refresh-diagnostics");
+  control.disabled = true;
+  $("diagnostic-message").textContent = "Cargando el registro…";
+  try {
+    diagnosticEvents = (await request("/api/diagnostics")).events;
+    renderDiagnostics();
+  } catch {
+    $("diagnostic-message").textContent = "No se pudo actualizar el registro. Comprueba que Upic esté en ejecución.";
+  } finally {
+    control.disabled = false;
+  }
+}
+
+$("refresh-diagnostics").addEventListener("click", refreshDiagnostics);
+$("diagnostic-level").addEventListener("change", renderDiagnostics);
 
 $("shortcut-app").replaceChildren(...Object.entries(shortcutTargets)
   .filter(([id]) => !["web", "program"].includes(id)).map(([id, [label]]) => new Option(label, id)));

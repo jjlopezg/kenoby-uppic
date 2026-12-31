@@ -22,6 +22,7 @@
     <Compile Include="integrations\tapo.py" />
     <Compile Include="integrations\matter.py" />
     <Compile Include="integrations\go2rtc.py" />
+    <Compile Include="integrations\go2rtc_install.py" />
     <Compile Include="integrations\garage.py" />
     <Compile Include="integrations\bluetooth.py" />
     <Compile Include="integrations\xiaomi_ble.py" />
@@ -46,6 +47,9 @@
     <Content Include="tests\spotify.test.cjs" />
     <Content Include="tests\upic.test.cjs" />
     <Compile Include="tests\test_multimedia.py" />
+    <Compile Include="tests\test_diagnostics.py" />
+    <Compile Include="tests\test_go2rtc_install.py" />
+    <Compile Include="tests\test_panel_readings.py" />
     <Compile Include="tests\test_voice.py" />
     <Compile Include="tests\test_xiaomi.py" />
     <Content Include="tests\multimedia.test.cjs" />

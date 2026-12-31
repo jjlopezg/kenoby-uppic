@@ -237,16 +237,16 @@ async function applyScene(scene, announce = notify) {
     const card = catalog.get(action.id);
     if (!card || !sceneDeviceKinds.includes(card.kind)) return "Equipo no disponible";
     if (pending.has(action.id)) return card.label;
-    pending.add(action.id);
+    startDeviceUpdate(action.id);
     try {
       const state = await request("/api/power", { id: action.id, on: action.on });
-      catalog.set(action.id, { ...catalog.get(action.id), on: state.on, status: "" });
+      updateDevicePower(action.id, state.on);
       if (action.on && card.kind === "light") {
         const settings = Object.entries(action.settings).sort(([a], [b]) =>
           Number(a === "brightness") - Number(b === "brightness"));
         for (const [setting, value] of settings) {
           const light = await request("/api/light", { id: action.id, setting, value });
-          catalog.set(action.id, { ...catalog.get(action.id), on: light.on, status: "" });
+          updateDevicePower(action.id, light.on);
         }
       }
       return null;
@@ -259,5 +259,6 @@ async function applyScene(scene, announce = notify) {
   runningScenes.delete(scene.id);
   renderCards();
   const missing = failures.filter(Boolean);
+  if (missing.length) reportDiagnostic("scene-incomplete");
   announce(missing.length ? `«${scene.label}» quedó incompleta. Revisa ${missing.join(", ")}.` : `Escena «${scene.label}» activada.`);
 }

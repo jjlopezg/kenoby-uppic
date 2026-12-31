@@ -11,7 +11,7 @@ from time import monotonic
 ID = "xiaomi_ble"
 LABEL = "Sensor Xiaomi · Bluetooth"
 KIND = "sensor"
-CARD_TYPES = {KIND: {"label": "Sensor Bluetooth", "icon": "bluetooth", "view": "sensor"}}
+CARD_TYPES = {KIND: {"label": "Sensor Bluetooth", "icon": "bluetooth", "view": "sensor", "requiresBluetooth": True}}
 HELP = "Busca el reloj Xiaomi por Bluetooth. Si cifra sus lecturas, introduce su clave BLE de 32 caracteres."
 FIELDS = [
     {"id": "address", "label": "Dirección Bluetooth", "placeholder": "AA:BB:CC:DD:EE:FF", "discover": True, "demo": True},
@@ -137,7 +137,7 @@ class Scanner:
                 self.condition.wait(timeout=1)
         raise ValueError("El reloj no publicó temperatura ni humedad. Comprueba la distancia y la clave BLE si cifra sus lecturas.")
 
-    def run(self, stop, configured):
+    def run(self, stop, configured, on_error):
         async def listen():
             scanner, _, _ = libraries()
             async with scanner(detection_callback=self.observe):
@@ -156,4 +156,5 @@ class Scanner:
                 with self.condition:
                     self.failed = True
                     self.condition.notify_all()
+                on_error()
                 stop.wait(4)
