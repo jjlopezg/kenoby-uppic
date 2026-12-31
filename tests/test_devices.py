@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from integrations import miot, programs, tapo
+from integrations import DRIVERS, bluetooth, device_types, garage, home_assistant, miot, programs, tapo, xiaomi_ble
 from panel import Handler, Panel, ROOT
 
 
@@ -48,6 +48,78 @@ class SavedDevicesTests(unittest.TestCase):
             "addresses": ["192.0.2.21", "2001:db8::21"],
         }])
         self.assertEqual(status["interfaces"]["ethernet"][0]["addresses"], [])
+
+    def test_device_types_come_from_registered_integrations(self):
+        types = {item["id"] for item in self.panel(demo=True).integrations()["deviceTypes"]}
+        self.assertTrue({"light", "plug", "camera", "switch", "garage"}.issubset(types))
+        custom = SimpleNamespace(KIND="blind", FIELDS=[], CARD_TYPES={
+            "blind": {"label": "Persiana", "icon": "device", "view": "actions"}
+        })
+        with patch.dict(DRIVERS, {"custom": custom}):
+            self.assertIn({"id": "blind", **custom.CARD_TYPES["blind"]}, device_types())
+
+    def test_garage_demo_requires_confirmation_and_has_no_generic_power_switch(self):
+        panel = self.panel(demo=True)
+        device = panel.add_integration_device({"plugin": "garage", "entity": "cover.garaje_demo", "label": "Garaje"})
+        key = device["id"]
+        self.assertEqual(device["cardType"]["view"], "actions")
+        self.assertEqual(device["status"], "Cerrada")
+        self.assertIsNone(panel.power(key, True))
+        with self.assertRaisesRegex(ValueError, "Confirma"):
+            panel.card_controls(key, "open")
+        with self.assertRaisesRegex(ValueError, "no está disponible"):
+            panel.card_controls(key, "close", confirmed=True)
+        opened = panel.card_controls(key, "open", confirmed=True)
+        self.assertEqual(opened["status"], "Abierta")
+        self.assertEqual([action["id"] for action in opened["actions"]], ["close"])
+        self.assertEqual(panel.card_controls(key, "close", confirmed=True)["status"], "Cerrada")
+
+    def test_garage_uses_current_state_and_supported_cover_actions(self):
+        config = {"host": "http://127.0.0.1:8123", "entity": "cover.garaje"}
+        secrets = {"token": "test-key"}
+        closed = {"state": "closed", "attributes": {"device_class": "garage", "supported_features": 9}}
+        opening = {"state": "opening", "attributes": {"device_class": "garage", "supported_features": 9}}
+        with patch.object(home_assistant, "api", side_effect=[closed, [], opening]) as api:
+            self.assertEqual([item["id"] for item in garage.card_controls(config, secrets)["actions"]], ["open"])
+            self.assertEqual([item["id"] for item in garage.card_action(config, "open", secrets)["actions"]], ["stop"])
+        self.assertEqual(api.call_args_list[1].args[2:], ("/api/services/cover/open_cover", {"entity_id": "cover.garaje"}))
+        with patch.object(home_assistant, "api", return_value={"state": "closed", "attributes": {"device_class": "blind"}}):
+            with self.assertRaisesRegex(ValueError, "clase"):
+                garage.card_controls(config, secrets)
+
+    def test_bluetooth_indicator_detects_adapter_and_paired_connections(self):
+        with patch.object(bluetooth, "command", side_effect=[
+            "Controller AA:BB:CC:00:00:01 Equipo [default]\n\tPowered: yes",
+            "Device AA:BB:CC:00:00:02 Altavoz\nDevice AA:BB:CC:00:00:03 Teclado",
+            "Device AA:BB:CC:00:00:02 Altavoz",
+        ]), patch.object(bluetooth.shutil, "which", return_value="/usr/bin/blueman-manager"):
+            result = bluetooth.status(False, details=True)
+        self.assertTrue(result["available"])
+        self.assertTrue(result["powered"])
+        self.assertEqual(result["devices"], [{"name": "Altavoz", "connected": True},
+                                             {"name": "Teclado", "connected": False}])
+        with patch.object(bluetooth, "command", return_value="No default controller available"):
+            self.assertFalse(bluetooth.status(False)["available"])
+
+    def test_bluetooth_history_follows_device_and_address_instead_of_label(self):
+        addresses = ("AA:BB:CC:00:00:01", "AA:BB:CC:00:00:02")
+        devices = [{"id": f"reloj-{index}", "label": "Reloj", "kind": "sensor", "driver": xiaomi_ble.ID,
+                    "address": address} for index, address in enumerate(addresses)]
+        panel = Panel({"devices": devices, "sensors": []}, self.path.parent, False)
+        self.addCleanup(panel.pool.shutdown)
+        sensors = [sensor for sensor in panel.sensors if sensor["metric"] == "temperature"]
+        with patch.object(panel.ble, "read", side_effect=lambda address, _: {
+            "temperature": 21 if address == addresses[0] else 27,
+        }):
+            readings = [panel.describe_sensor(sensor) for sensor in sensors]
+        self.assertEqual([reading["value"] for reading in readings], [21, 27])
+        self.assertEqual([reading["device_id"] for reading in readings], ["reloj-0", "reloj-1"])
+        panel.sensor_history.record(("sensor:" + sensor["history_key"], "°C", reading["value"])
+                                    for sensor, reading in zip(sensors, readings))
+        self.assertEqual(panel.sensor_series("reloj-0:temperature", "day")["summary"]["last"], 21)
+        self.assertEqual(panel.sensor_series("reloj-1:temperature", "day")["summary"]["last"], 27)
+        panel.devices["reloj-0"]["address"] = "AA:BB:CC:00:00:03"
+        self.assertEqual(panel.sensor_series("reloj-0:temperature", "day")["points"], [])
 
     def test_shortcut_program_runs_only_a_selection_registered_on_this_host(self):
         executable = Path(sys.executable).resolve()

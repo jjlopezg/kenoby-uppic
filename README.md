@@ -119,6 +119,12 @@ Los plugins de integración se registran en `integrations/__init__.py`. Cada mó
 
 **Ajustes → Dispositivos → Añadir dispositivo → Buscar en la red** ejecuta el descubrimiento de los plugins compatibles. Selecciona un resultado, prueba su conexión y elige el espacio antes de guardar. El método opcional `discover(demo)` de cada plugin devuelve resultados con dirección, nombre y modelo. Al editar un dispositivo se conserva su identificador y la tarjeta permanece en los espacios guardados.
 
+En **Añadir dispositivo** también puedes empezar por **Luz**, **Enchufe**, **Cámara**, **Interruptor** o **Puerta de garaje**. Upic filtra los métodos de conexión por el tipo elegido. Para una puerta de garaje, selecciona una entidad `cover` con clase `garage` de tu conexión de Home Assistant. La ficha muestra el estado comunicado por la puerta y pide confirmación al abrir o cerrar.
+
+Una integración declara los tipos de tarjeta que admite y puede añadir otros mediante `CARD_TYPES`. Las fichas con vista `actions` reutilizan el estado, las lecturas y los botones descritos por `card_controls`. Upic comprueba las acciones disponibles antes de llamar a `card_action`.
+
+En Raspberry Pi OS, **Bluetooth** aparece junto a Wi‑Fi cuando BlueZ detecta un adaptador. **Buscar y emparejar** abre Blueman para auriculares, altavoces y otros periféricos. Para un reloj Xiaomi LYWSD02 o LYWSD02MMC con emisiones de temperatura y humedad, instala `bleak` y `xiaomi-ble` en el Python de Upic y elige **Añadir dispositivo → Sensor Bluetooth**. Selecciona la dirección del reloj y prueba la lectura. Si emite datos cifrados, usa la clave BLE propia del sensor. Cada lectura conserva el historial de su dirección, incluso al cambiar el nombre visible de la tarjeta.
+
 **Ajustes → Información de la Pi** muestra el modelo, el sistema, la arquitectura, la temperatura, el tiempo encendida, la RAM y el almacenamiento. En la demo estos datos se simulan.
 
 ### Tapo y Matter

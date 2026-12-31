@@ -1,7 +1,7 @@
 "use strict";
 
 const runningScenes = new Set();
-const sceneDeviceKinds = ["light", "plug", "device"];
+const sceneDeviceKinds = ["light", "plug", "switch", "device"];
 const sceneEditor = $("scene-form");
 const sceneSelector = $("scene-select");
 const sceneDevice = $("scene-device");

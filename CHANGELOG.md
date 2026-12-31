@@ -1,5 +1,11 @@
 # Historial de versiones
 
+## 0.1.7
+
+- **Dispositivos.** El asistente permite empezar por Luz, Enchufe, Cámara, Interruptor o Puerta de garaje. Las integraciones pueden declarar tipos y acciones para sus tarjetas.
+- **Garaje.** La ficha muestra el estado del controlador, habilita las maniobras disponibles y pide confirmación al abrir o cerrar.
+- **Bluetooth.** Indicador junto a Wi-Fi y acceso al emparejamiento del sistema. Los relojes Xiaomi compatibles tienen una tarjeta con temperatura, humedad e historial por dispositivo.
+
 ## 0.1.6
 
 - **Consumo en la demo.** El enchufe Mesa muestra sus lecturas también en configuraciones anteriores. Los enchufes sin lecturas indican ese estado en la ficha.

@@ -55,8 +55,11 @@ def device_config(data, demo):
     entity = data.get("entity")
     if not isinstance(entity, str) or not re.fullmatch(r"(light|switch)\.[a-z0-9_]{1,120}", entity):
         raise ValueError("Selecciona una entidad de Home Assistant de tipo light o switch.")
-    return {**connection_config(data, demo), "entity": entity,
-            "kind": "light" if entity.startswith("light.") else "plug"}
+    kind = "light" if entity.startswith("light.") else "switch" if data.get("kind") == "switch" else "plug"
+    requested = data.get("kind")
+    if requested in ("light", "plug", "switch") and requested != kind:
+        raise ValueError("La entidad no corresponde al tipo de dispositivo seleccionado.")
+    return {**connection_config(data, demo), "entity": entity, "kind": kind}
 
 
 def identity(config):

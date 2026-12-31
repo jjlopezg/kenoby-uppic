@@ -30,12 +30,14 @@
     <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="icon-device" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12h6"/></symbol>
     <symbol id="icon-wifi" viewBox="0 0 24 24"><path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0m-11 4a6 6 0 0 1 8 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/></symbol>
+    <symbol id="icon-bluetooth" viewBox="0 0 24 24"><path d="M12 3v18l6-5L6 7m6-4 6 5-12 9"/></symbol>
     <symbol id="icon-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/></symbol>
     <symbol id="icon-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6"/></symbol>
     <symbol id="icon-back" viewBox="0 0 24 24"><path d="m12 6-6 6 6 6M6 12h13"/></symbol>
     <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="icon-ethernet" viewBox="0 0 24 24"><path d="M5 3h14v11h-3v3h-3v4h-2v-4H8v-3H5zM9 6v3m3-3v3m3-3v3"/></symbol>
     <symbol id="icon-camera" viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></symbol>
+    <symbol id="icon-garage" viewBox="0 0 24 24"><path d="M3 21V8l9-5 9 5v13M3 21h18M6 21V10h12v11M6 14h12M6 17h12"/></symbol>
     <symbol id="icon-spotify" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#1ed760" stroke="none"/><path d="M6.5 9.2c4.3-1.3 8.9-.5 11 1m-10.2 2c3.4-.8 6.7-.2 9 .9m-8.2 2c2.4-.5 4.9-.2 7 .9" stroke="#071a16"/></symbol>
     <symbol id="icon-music" viewBox="0 0 24 24"><path d="M9 17V5l12-2v12M9 9l12-2"/><ellipse cx="6" cy="17.5" rx="3" ry="2.5"/><ellipse cx="18" cy="15.5" rx="3" ry="2.5"/></symbol>
     <symbol id="icon-radio" viewBox="0 0 24 24"><path d="M7.5 8a6 6 0 0 0 0 8m9-8a6 6 0 0 1 0 8M4.6 5a10 10 0 0 0 0 14M19.4 5a10 10 0 0 1 0 14M12 14v7"/><circle cx="12" cy="12" r="2" fill="currentColor"/></symbol>
@@ -62,6 +64,7 @@
           <span id="network-wifi" class="network-indicator" data-state="unknown" data-icon="wifi"><span>Wi-Fi</span></span>
           <span id="network-ethernet" class="network-indicator" data-state="unknown" data-icon="ethernet"><span>LAN</span></span>
         </button>
+        <button id="bluetooth-indicator" class="network-indicator" type="button" data-icon="bluetooth" aria-label="Abrir Bluetooth" hidden><span>BT</span></button>
       </div>
     </header>
     <div class="space-bar">
@@ -230,6 +233,9 @@
         <button type="button" data-section="wifi-settings" aria-controls="wifi-settings">
           <span class="settings-icon" data-tint="blue" data-icon="wifi"></span><span>Wi-Fi y red</span>
         </button>
+        <button id="bluetooth-settings-tab" type="button" data-section="bluetooth-settings" aria-controls="bluetooth-settings" hidden>
+          <span class="settings-icon" data-tint="blue" data-icon="bluetooth"></span><span>Bluetooth</span>
+        </button>
         <button type="button" data-section="voice-settings" aria-controls="voice-settings">
           <span class="settings-icon" data-tint="cyan" data-icon="mic"></span><span>Voz</span>
         </button>
@@ -356,6 +362,14 @@
         <output id="wifi-status" aria-live="polite"></output>
         <ul id="wifi-networks"></ul>
       </section>
+      <section class="settings-section" id="bluetooth-settings" aria-label="Bluetooth" hidden>
+        <div class="field-row">
+          <button type="button" id="manage-bluetooth" disabled>Buscar y emparejar</button>
+          <button type="button" id="refresh-bluetooth" class="quiet">Actualizar</button>
+        </div>
+        <output id="bluetooth-status" aria-live="polite"></output>
+        <ul id="bluetooth-devices" class="device-list" role="list"></ul>
+      </section>
       <section class="settings-section" id="device-settings" aria-label="Dispositivos" hidden>
         <div id="device-overview">
           <button type="button" id="add-device">Añadir dispositivo</button>
@@ -363,6 +377,15 @@
         </div>
         <div id="device-find" hidden>
           <h2 tabindex="-1" id="device-find-title">Añadir dispositivo</h2>
+          <div id="device-type-picker" class="device-type-picker" role="group" aria-label="Tipo de dispositivo"></div>
+          <form id="manual-device-form" class="device-add-option" aria-labelledby="device-manual-heading" hidden>
+            <h3 id="device-manual-heading">Método de conexión</h3>
+            <label for="manual-device-plugin">Integración</label>
+            <select id="manual-device-plugin" required>
+              <option value="">Selecciona cómo conectar el equipo</option>
+            </select>
+            <button type="submit">Continuar</button>
+          </form>
           <section class="device-add-option" aria-labelledby="device-discovery-heading">
             <h3 id="device-discovery-heading">Detectar un equipo</h3>
             <p>Enciende el equipo y conéctalo a la misma red que Upic.</p>
@@ -370,14 +393,7 @@
             <output id="discovery-status" aria-live="polite"></output>
             <ul id="discovered-devices" class="integration-devices" hidden></ul>
           </section>
-          <form id="manual-device-form" class="device-add-option" aria-labelledby="device-manual-heading">
-            <h3 id="device-manual-heading">Configurar manualmente</h3>
-            <label for="manual-device-plugin">Marca o método de conexión</label>
-            <select id="manual-device-plugin" required>
-              <option value="">Selecciona cómo conectar el equipo</option>
-            </select>
-            <button type="submit">Continuar</button>
-          </form>
+          <button id="add-bluetooth-device" type="button" data-icon="bluetooth" class="quiet" hidden>Emparejar dispositivo Bluetooth</button>
         </div>
         <div id="device-connect" hidden></div>
         <output id="device-message" aria-live="polite"></output>
@@ -498,6 +514,18 @@
       </section>
       <p id="device-energy-empty" hidden></p>
       <output id="device-status" aria-live="polite"></output>
+    </div>
+  </dialog>
+  <dialog id="action-card" aria-labelledby="action-card-title">
+    <div class="dialog-body">
+      <header class="dialog-heading">
+        <h1 id="action-card-title">Dispositivo</h1>
+        <form method="dialog"><button class="quiet" type="submit" data-icon="close" aria-label="Cerrar controles"></button></form>
+      </header>
+      <p id="action-card-state"></p>
+      <dl id="action-card-readings"></dl>
+      <div id="action-card-buttons" class="field-row"></div>
+      <output id="action-card-message" aria-live="polite"></output>
     </div>
   </dialog>
   <dialog id="camera" aria-labelledby="camera-title">

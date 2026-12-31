@@ -34,7 +34,7 @@ FIELDS = [
                   "url": "https://www.home-assistant.io/integrations/xiaomi_miio/#retrieving-the-access-token"},
      }},
     {"id": "kind", "label": "Tipo de tarjeta", "options": [
-        ["device", "Dispositivo"], ["light", "Luz"], ["plug", "Enchufe"],
+        ["device", "Dispositivo"], ["light", "Luz"], ["plug", "Enchufe"], ["switch", "Interruptor"],
     ]},
     {"id": "siid", "label": "ID de servicio (SIID)", "type": "number", "advanced": True, "demo": True, "demoOptional": True,
      "hint": "Identifica la función que se va a controlar, como la luz o la toma. Consultar modelo puede rellenarlo."},
@@ -55,7 +55,7 @@ def local_host(data):
 
 def device_config(data, demo):
     kind = data.get("kind", KIND)
-    if kind not in ("light", "plug", "device"):
+    if kind not in ("light", "plug", "device", "switch"):
         raise ValueError("Selecciona un tipo de tarjeta.")
     if demo:
         return {"kind": kind, "host": DEMO_HOST if data.get("host") == DEMO_HOST else None}
@@ -108,12 +108,12 @@ def model_spec(model):
 
 def power_fields(model):
     spec = model_spec(model)
-    kinds = {"light": "light", "outlet": "plug", "switch": "device"}
+    kinds = {"light": "light", "outlet": "plug", "switch": "switch"}
     device_kind = kinds.get(spec_type(spec, "device"))
     controls = []
     for service in spec.get("services", []):
         service_kind = spec_type(service, "service")
-        kind = (device_kind or "device") if service_kind == "switch" else kinds.get(service_kind)
+        kind = (device_kind or "switch") if service_kind == "switch" else kinds.get(service_kind)
         siid = service.get("iid")
         if kind is None or type(siid) is not int or not 1 <= siid <= 65535:
             continue
@@ -130,8 +130,10 @@ def power_fields(model):
 
 def identify(data, demo):
     if demo:
+        kind = data.get("kind") if data.get("kind") in ("light", "plug", "switch") else "plug"
+        label = {"light": "Luz simulada", "plug": "Enchufe simulado", "switch": "Interruptor simulado"}[kind]
         return {"model": "Xiaomi MIoT (simulado)", "choices": [
-            {"label": "Enchufe simulado", "values": {"siid": 2, "piid": 1, "kind": "plug"}},
+            {"label": label, "values": {"siid": 2, "piid": 1, "kind": kind}},
         ]}
     host = local_host(data)
     token = credentials(data)["token"]

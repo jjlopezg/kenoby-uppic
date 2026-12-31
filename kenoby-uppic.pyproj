@@ -22,6 +22,9 @@
     <Compile Include="integrations\tapo.py" />
     <Compile Include="integrations\matter.py" />
     <Compile Include="integrations\go2rtc.py" />
+    <Compile Include="integrations\garage.py" />
+    <Compile Include="integrations\bluetooth.py" />
+    <Compile Include="integrations\xiaomi_ble.py" />
     <Compile Include="integrations\home_assistant.py" />
     <Compile Include="integrations\lighting.py" />
     <Compile Include="integrations\outlet.py" />

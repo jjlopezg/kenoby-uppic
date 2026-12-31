@@ -1,4 +1,6 @@
 /.integration-credentials/
+/.env
+/.env.*
 /.demo-integrations.json
 /.shortcut-programs.json
 /.sensor-history.sqlite3*

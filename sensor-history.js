@@ -152,14 +152,27 @@ const sensorHistory = (() => {
     load();
   }
 
-  function openSensor(id, sensor, label, focus) {
-    source = { type: "sensors", id, label, unit: sensor.unit, value: sensor.value, focus };
+  function showSensorHistory(label) {
     $("sensor-history-slot").append(content);
     $("history-title").textContent = label;
-    $("history-metric-label").hidden = true;
     dialog.showModal();
     live();
     usePeriod("day");
+  }
+
+  function openSensor(id, sensor, label, focus) {
+    source = { type: "sensors", id, label, unit: sensor.unit, value: sensor.value, focus };
+    $("history-metric-label").hidden = true;
+    showSensorHistory(label);
+  }
+
+  function openSensorGroup(entries, label, focus) {
+    const [id, sensor] = entries[0];
+    source = { type: "sensors", id, label: sensor.label, unit: sensor.unit, value: sensor.value,
+      channels: new Map(entries), focus };
+    metric.replaceChildren(...entries.map(([key, reading]) => new Option(reading.label, key)));
+    $("history-metric-label").hidden = entries.length < 2;
+    showSensorHistory(label);
   }
 
   function openEnergy(card, metrics) {
@@ -190,6 +203,7 @@ const sensorHistory = (() => {
 
   function updateSensors(sensors) {
     if (source?.type !== "sensors") return;
+    if (source.channels) source.channels = new Map([...source.channels].map(([key, reading]) => [key, sensors.get(key) ?? reading]));
     source.value = sensors.get(source.id)?.value;
     live();
     if (Date.now() - lastLoad >= 60000) load(true);
@@ -214,7 +228,14 @@ const sensorHistory = (() => {
     focus?.();
   });
   for (const button of periods) button.addEventListener("click", () => usePeriod(button.dataset.period));
-  metric.addEventListener("change", () => { live(); load(); });
+  metric.addEventListener("change", () => {
+    if (source?.channels) {
+      const reading = source.channels.get(metric.value);
+      if (!reading) return;
+      Object.assign(source, { id: metric.value, label: reading.label, unit: reading.unit, value: reading.value });
+    }
+    if (source) { live(); load(); }
+  });
   canvas.tabIndex = 0;
   canvas.addEventListener("pointerup", event => {
     if (!plot || !series?.points.length) return;
@@ -232,5 +253,5 @@ const sensorHistory = (() => {
     draw();
   });
   new ResizeObserver(draw).observe(canvas);
-  return { openSensor, openEnergy, updateEnergy, updateSensors, closeEnergy };
+  return { openSensor, openSensorGroup, openEnergy, updateEnergy, updateSensors, closeEnergy };
 })();

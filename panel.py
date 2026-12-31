@@ -23,7 +23,10 @@ from uuid import uuid4
 import webbrowser
 from copy import deepcopy
 
-from integrations import CONNECTION_PROVIDERS, DRIVERS, connection_provider_id, miot, plugin_connection_id, programs
+from integrations import (
+    CONNECTION_PROVIDERS, DRIVERS, card_type, connection_provider_id, device_kinds, device_types,
+    bluetooth, miot, plugin_connection_id, programs, xiaomi_ble,
+)
 from integrations.lighting import choice, color, setting_value, slider
 from integrations.outlet import plug_setting_value
 import voice
@@ -65,11 +68,6 @@ def secret_field(field):
 
 def replacement_driver(device):
     return miot.ID if device.get("driver") == "xiaomi_home" else None
-
-
-def device_kinds(plugin):
-    kind_options = next((field["options"] for field in plugin.FIELDS if field["id"] == "kind"), ())
-    return getattr(plugin, "KINDS", tuple(value for value, _ in kind_options) or (plugin.KIND,))
 
 
 def check_device_mode(data, existing, new_kind):
@@ -131,6 +129,7 @@ class Panel:
         self.voice_lock = Lock()
         self.sensor_history = SensorHistory(config_dir / ".sensor-history.sqlite3")
         self.history_wake = Event()
+        self.ble = xiaomi_ble.Scanner()
         self.devices = {device["id"]: device for device in config["devices"]}
         self.cameras = {camera["id"]: camera for camera in config.get("cameras", [])}
         self.connections = {item["id"]: item for item in config.get("integration_connections", [])}
@@ -155,12 +154,23 @@ class Panel:
                            for key, device in self.devices.items()}
         self.demo_light_settings = {}
         self.demo_plug_settings = {}
+        self.demo_card_settings = {}
         self.device_locks = {key: Lock() for key in self.devices}
         self.pool = ThreadPoolExecutor(max_workers=8)
 
     @property
     def sensors(self):
-        return [sensor for sensor in self.config["sensors"] if self.demo or not sensor.get("demo_only")]
+        fixed = [sensor for sensor in self.config["sensors"] if self.demo or not sensor.get("demo_only")]
+        with self.config_lock:
+            devices = [item for item in self.devices.values() if item.get("driver") == xiaomi_ble.ID]
+        return fixed + [
+            {"id": f"{device['id']}:{metric}", "label": f"{device['label']} · {caption}", "unit": unit,
+             "icon": icon, "driver": xiaomi_ble.ID, "device_id": device["id"], "metric": metric,
+             "address": device["address"], "history_key": f"{device['id']}:{device['address']}:{metric}",
+             "demo_value": xiaomi_ble.DEMO_VALUES[metric], "show_in_header": metric != "battery"}
+            for device in devices for metric, (caption, unit, icon) in xiaomi_ble.METRICS.items()
+            if metric != "battery" or metric in device.get("measurements", ())
+        ]
 
     @property
     def mode(self):
@@ -177,6 +187,8 @@ class Panel:
             if self.active_requests:
                 raise BlockingIOError("Hay una operación en curso. Espera a que termine y vuelve a intentarlo.")
             self.demo = mode == "demo"
+            if self.demo:
+                self.ble.keep_until = 0
             self.history_wake.set()
 
     def read_configuration(self):
@@ -194,7 +206,7 @@ class Panel:
             return None
         with lock:
             device = self.devices.get(key)
-            if device is None:
+            if device is None or self.device_card_type(device).get("view") in ("viewer", "actions", "sensor"):
                 return None
             if self.demo:
                 if on is not None:
@@ -209,6 +221,35 @@ class Panel:
 
     def light_controls(self, key, change=None):
         return self.device_controls("light", key, change)
+
+    @staticmethod
+    def device_card_type(device):
+        return card_type(device.get("kind"), DRIVERS.get(device.get("driver"))) or {}
+
+    def card_controls(self, key, action=None, confirmed=False):
+        lock = self.device_locks.get(key) if isinstance(key, str) else None
+        if lock is None:
+            return None
+        with lock:
+            device = self.devices.get(key, {})
+            if self.device_card_type(device).get("view") != "actions":
+                return None
+            plugin = DRIVERS.get(device.get("driver"))
+            read = getattr(plugin, "card_controls", None)
+            if not callable(read):
+                return {"status": "Sin configurar", "actions": [], "demo": self.demo}
+            demo_state = self.demo_card_settings.setdefault(key, {}) if self.demo else None
+            credentials = self.device_credentials(device) if not self.demo and callable(getattr(plugin, "credentials", None)) else None
+            current = read(device, credentials, demo_state)
+            if action is not None:
+                supported = next((item for item in current["actions"] if item["id"] == action), None)
+                command = getattr(plugin, "card_action", None)
+                if supported is None or not callable(command):
+                    raise ValueError("Esta acción no está disponible en el estado actual.")
+                if supported.get("confirm") and confirmed is not True:
+                    raise ValueError("Confirma el movimiento antes de enviar la orden.")
+                current = command(device, action, credentials, demo_state)
+            return {**current, "demo": self.demo}
 
     def device_controls(self, kind, key, change=None):
         lock = self.device_locks.get(key) if isinstance(key, str) else None
@@ -293,6 +334,15 @@ class Panel:
         result = {field: config[field] for field in ("id", "label", "kind")}
         if config["kind"] == "camera":
             return {**result, "viewer": config.get("viewer")}
+        metadata = self.device_card_type(config)
+        if metadata.get("view") == "sensor":
+            return {**result, "cardType": metadata}
+        if metadata.get("view") == "actions":
+            try:
+                status = (self.card_controls(key) or {}).get("status", "No disponible")
+            except Exception:
+                status = "Sin conexión"
+            return {**result, "cardType": metadata, "status": status}
         try:
             result["on"] = self.power(key)
             result["status"] = "Sin configurar" if result["on"] is None else ""
@@ -314,6 +364,7 @@ class Panel:
                           **({"viewer": self.describe_camera(item)["viewer"]} if item["kind"] == "camera" else {})}
                          for item in self.devices.values() if item.get("driver") not in DRIVERS]
             return {"demo": self.demo, "connections": connections, "connectionProviders": providers,
+                    "deviceTypes": device_types(),
                     "unmanaged": unmanaged,
                     "cameras": [self.describe_camera(camera) for camera in self.cameras.values()],
                     "plugins": [
@@ -326,7 +377,8 @@ class Panel:
                  "browse": callable(getattr(plugin, "browse", None)),
                  "view": plugin.KIND == "camera",
                  "identify": callable(getattr(plugin, "identify", None)),
-                 "discovery": callable(getattr(plugin, "discover", None)), "devices": [
+                 "discovery": callable(getattr(plugin, "discover", None)) or plugin.ID == xiaomi_ble.ID,
+                 "transport": "bluetooth" if plugin.ID == xiaomi_ble.ID else "network", "devices": [
                     {"id": key, "label": device["label"], "kind": device["kind"],
                      "connection_id": device.get("connection_id"),
                      **{field["id"]: device.get(field["id"]) for field in plugin.FIELDS
@@ -407,7 +459,15 @@ class Panel:
         replacing = check_device_mode(data, existing, device["kind"])
         if plugin.KIND == "camera":
             return {"viewer": device["viewer"], "model": device["model"]}
+        if plugin.ID == xiaomi_ble.ID:
+            secrets = (xiaomi_ble.credentials(data) if data.get("bindkey") or not existing
+                       or existing.get("address") != device["address"] else self.device_credentials(existing))
+            readings = xiaomi_ble.DEMO_VALUES if self.demo else self.ble.verify(device["address"], secrets)
+            return {"readings": readings, "demo": self.demo}
+        action_card = self.device_card_type({**device, "driver": plugin.ID}).get("view") == "actions"
         if self.demo:
+            if action_card:
+                return {**plugin.card_controls(device, demo_state={}), "demo": True}
             return {"on": self.demo_power.get(key, False) if isinstance(key, str) else False, "demo": True}
         parser = getattr(plugin, "credentials", None)
         if not callable(parser):
@@ -424,6 +484,8 @@ class Panel:
             validate = getattr(plugin, "validate_device", None)
             if callable(validate):
                 validate(device, secrets)
+            if action_card:
+                return {**plugin.card_controls(device, secrets), "demo": False}
             on = plugin.power(device, secrets=secrets)
         return {"on": on, "demo": False}
 
@@ -432,6 +494,11 @@ class Panel:
             plugins = DRIVERS.values()
         else:
             plugin = DRIVERS.get(plugin_id) if isinstance(plugin_id, str) else None
+            if plugin is xiaomi_ble:
+                rows = ([{"address": xiaomi_ble.DEMO_ADDRESS, "label": "Reloj Xiaomi (demo)", "model": "LYWSD02MMC"}]
+                        if self.demo else self.ble.discover())
+                return {"devices": [{**row, "plugin": plugin.ID, "pluginLabel": plugin.LABEL} for row in rows],
+                        "unavailable": []}
             if not callable(getattr(plugin, "discover", None)):
                 raise ValueError("El método de conexión seleccionado no ofrece búsqueda en la red.")
             plugins = (plugin,)
@@ -502,7 +569,7 @@ class Panel:
                 credential_parser = getattr(plugin, "credentials", None)
                 fields = [field["id"] for field in plugin.FIELDS if secret_field(field)]
                 changed = any(data.get(field) for field in fields)
-                new_host = stored is not None and stored.get("host") != device.get("host")
+                new_host = stored is not None and any(stored.get(field) != device.get(field) for field in ("host", "address"))
                 if connection:
                     secrets = None
                 elif credential_parser and (changed or new_host or not (device.get("credential_id") or device.get("token_env"))):
@@ -511,9 +578,12 @@ class Panel:
                     secrets = None
                 validate = getattr(plugin, "validate_device", None)
                 selected = connection["secrets"] if connection else secrets
+                if plugin.ID == xiaomi_ble.ID:
+                    readings = self.ble.verify(device["address"], selected if selected is not None else self.device_credentials(device))
+                    device["measurements"] = list(readings)
                 if callable(validate):
                     validate(device, selected if selected is not None else self.device_credentials(device))
-                if replacing and plugin.KIND != "camera":
+                if replacing and self.device_card_type(device).get("view") not in ("viewer", "actions"):
                     state = plugin.power(device, secrets=selected) if credential_parser else plugin.power(device)
                     if state is None:
                         raise ValueError("No se pudo verificar el nuevo modo de conexión.")
@@ -570,6 +640,7 @@ class Panel:
                     items.pop(item_id)
                     self.device_locks.pop(item_id)
                     self.demo_power.pop(item_id)
+                    self.demo_card_settings.pop(item_id, None)
                     self.demo_light_settings.pop(item_id, None)
                     self.demo_plug_settings.pop(item_id, None)
             else:
@@ -725,6 +796,10 @@ class Panel:
                 value = sensor.get("demo_value")
             elif sensor.get("driver") == "miot":
                 value = miot.request(sensor, secrets=self.device_credentials(sensor))
+            elif sensor.get("driver") == xiaomi_ble.ID:
+                device = self.devices.get(sensor["device_id"])
+                if device and device["address"] == sensor["address"]:
+                    value = self.ble.read(device["address"], self.device_credentials(device)).get(sensor["metric"])
             elif sensor.get("driver") == "cpu":
                 value = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
             elif sensor.get("driver") == "json":
@@ -734,7 +809,14 @@ class Panel:
             result["value"] = round(value, 1) if value is not None and math.isfinite(value) else None
         except Exception:
             result["value"] = None
+        if sensor.get("device_id"):
+            result["device_id"] = sensor["device_id"]
         return result
+
+    def bluetooth_sensors_configured(self):
+        if self.demo:
+            return False
+        return any(device.get("driver") == xiaomi_ble.ID for device in self.devices.copy().values())
 
     def collect_sensor_history(self, stop):
         while not stop.is_set():
@@ -748,7 +830,7 @@ class Panel:
                     sensors = self.sensors
                     readings = self.pool.map(self.describe_sensor, sensors)
                     samples = [
-                        ("sensor:" + source_id(sensor, index), result["unit"], result["value"])
+                        ("sensor:" + sensor.get("history_key", source_id(sensor, index)), result["unit"], result["value"])
                         for index, (sensor, result) in enumerate(zip(sensors, readings))
                     ]
                     with self.config_lock:
@@ -767,7 +849,8 @@ class Panel:
 
     def sensor_series(self, key, period):
         sensor = next((item for index, item in enumerate(self.sensors) if source_id(item, index) == key), None)
-        return self.sensor_history.get("sensor:" + key, sensor, period, self.demo) if sensor is not None else None
+        return (self.sensor_history.get("sensor:" + sensor.get("history_key", key), sensor, period, self.demo)
+                if sensor is not None else None)
 
     def read_meter_history(self, meter):
         key, kind = meter
@@ -938,10 +1021,10 @@ class Panel:
 
     def launch(self, app, url=None, fullscreen=True):
         commands = self.config.get("apps", {})
-        if app == "wifi":
+        if app in ("wifi", "bluetooth"):
             if self.demo:
                 return
-            command = commands.get("wifi") or ["nm-connection-editor"]
+            command = commands.get(app) or (["nm-connection-editor"] if app == "wifi" else ["blueman-manager"])
         elif app == "ictest":
             command = commands.get("ictest") or ["t48-programmer"]
         else:
@@ -1050,6 +1133,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/network":
             params = parse_qs(urlsplit(self.path).query)
             return self.reply(200, self.panel.network_status(details=params.get("details") == ["1"]))
+        if path == "/api/bluetooth":
+            params = parse_qs(urlsplit(self.path).query)
+            return self.reply(200, bluetooth.status(self.panel.demo, params.get("details") == ["1"]))
         if path == "/api/volume":
             try:
                 return self.reply(200, self.panel.volume())
@@ -1060,6 +1146,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/api/light", "/api/plug"):
             key = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
             return self.reply_device_controls(path[5:], key)
+        if path == "/api/devices/card":
+            key = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
+            return self.reply_card_controls(key)
         if path == "/api/system":
             return self.reply(200, self.panel.system_info())
         if path == "/api/integrations/test":
@@ -1072,6 +1161,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404, {"error": "Dispositivo de integración no disponible"})
             if result["kind"] == "camera":
                 return self.reply(200, {"viewer": result["viewer"], "demo": self.panel.demo})
+            if result.get("cardType", {}).get("view") == "actions":
+                return self.reply(200, {"status": result["status"], "demo": self.panel.demo})
+            if result.get("cardType", {}).get("view") == "sensor":
+                return self.reply(200, {"demo": self.panel.demo})
             if result["on"] is None:
                 return self.reply(502, {"error": "No se pudo consultar el dispositivo"})
             return self.reply(200, {"on": result["on"], "demo": self.panel.demo})
@@ -1129,12 +1222,18 @@ class Handler(BaseHTTPRequestHandler):
                 key = data.get("id")
                 if not isinstance(key, str) or type(data.get("on")) is not bool:
                     return self.reply(400, {"error": "Dispositivo o estado no válido"})
-                if key not in self.panel.devices or self.panel.devices.get(key, {}).get("kind") == "camera":
+                device = self.panel.devices.get(key)
+                if device is None or self.panel.device_card_type(device).get("view") in ("viewer", "actions", "sensor"):
                     return self.reply(404, {"error": "Dispositivo no disponible"})
                 on = self.panel.power(key, data["on"])
                 if on is None:
                     return self.reply(409, {"error": "Dispositivo sin configurar"})
                 return self.reply(200, {"on": on})
+            if path == "/api/devices/card":
+                action = data.get("action")
+                if not isinstance(action, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,40}", action):
+                    return self.reply(400, {"error": "Acción no válida."})
+                return self.reply_card_controls(data.get("id"), action, data.get("confirmed") is True)
             if path in ("/api/light", "/api/plug"):
                 setting = data.get("setting")
                 allowed = (("brightness", "temperature", "color", "effect", "mode", "preset", "white", "flash")
@@ -1165,7 +1264,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": "Modo de ventana no válido."})
                 self.panel.launch("amazon", url, fullscreen)
                 return self.reply(200, {"ok": True})
-            if path == "/api/launch" and data.get("app") in ("ictest", "browser", "wifi", *LINKS):
+            if path == "/api/launch" and data.get("app") in ("ictest", "browser", "wifi", "bluetooth", *LINKS):
                 self.panel.launch(data["app"])
                 return self.reply(200, {"ok": True})
             if path == "/api/shutdown" and data.get("confirm") is True:
@@ -1247,6 +1346,18 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def reply_card_controls(self, key, action=None, confirmed=False):
+        try:
+            result = self.panel.card_controls(key, action, confirmed)
+        except ValueError as error:
+            return self.reply(400, {"error": str(error)})
+        except Exception as error:
+            print(f"Tarjeta: {type(error).__name__}", flush=True)
+            return self.reply(502, {"error": "No se pudo confirmar el estado del dispositivo."})
+        if result is None:
+            return self.reply(404, {"error": "Tarjeta no disponible."})
+        return self.reply(200, result)
+
     def reply_device_controls(self, kind, key, change=None):
         label = "la bombilla" if kind == "light" else "el enchufe"
         try:
@@ -1323,6 +1434,9 @@ def main():
         stop_history = Event()
         history_thread = Thread(target=panel.collect_sensor_history, args=(stop_history,), name="sensor-history")
         history_thread.start()
+        bluetooth_thread = Thread(target=panel.ble.run, args=(stop_history, panel.bluetooth_sensors_configured),
+                                  name="bluetooth-sensors", daemon=True)
+        bluetooth_thread.start()
         try:
             if kiosk:
                 kiosk_browser = subprocess.Popen(chromium_kiosk_command(browser, url, args.kiosk_setup))
@@ -1335,6 +1449,7 @@ def main():
             stop_history.set()
             panel.history_wake.set()
             history_thread.join()
+            bluetooth_thread.join(timeout=3)
             if kiosk_browser is not None and kiosk_browser.poll() is None:
                 kiosk_browser.terminate()
             panel.pool.shutdown()

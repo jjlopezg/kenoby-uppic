@@ -40,6 +40,7 @@ let toastTimer;
 let pointerStart;
 let cardSwipeUntil = 0;
 let refreshing = false;
+let bluetoothAvailable = false;
 
 function node(tag, name, content) {
   const el = document.createElement(tag);
@@ -497,13 +498,20 @@ function renderCard(card) {
   const tile = node("article", "card");
   tile.dataset.on = String(card.on === true);
   if (card.kind === "scene") return renderSceneCard(tile, card);
-  const glyph = icon(card.kind === "app" ? shortcutTargets[card.app][1] : card.kind, "device-icon");
+  const glyph = icon(card.kind === "app" ? shortcutTargets[card.app][1] :
+    card.cardType?.icon ?? (card.kind === "switch" ? "power" : card.kind), "device-icon");
   const title = node("span", "card-title", card.label);
   const camera = card.kind === "camera";
-  if (camera || card.kind === "light" || card.kind === "plug") {
+  const actionable = card.cardType?.view === "actions";
+  const sensor = card.cardType?.view === "sensor";
+  const measurements = sensor ? [...sensorSources].filter(([, reading]) => reading.device_id === card.id) : [];
+  if (camera || actionable || sensor || card.kind === "light" || card.kind === "plug") {
     const open = button("", event => {
       if (event.detail === 0 || performance.now() >= cardSwipeUntil) {
         if (camera) showCamera(card);
+        else if (actionable) showActionCard(card);
+        else if (sensor && measurements.length) sensorHistory.openSensorGroup(measurements, card.label, () => restoreCardFocus(card.id));
+        else if (sensor) notify("Todavía no hay lecturas de este sensor.");
         else showDeviceControls(card);
       }
     }, "device-card-open");
@@ -517,7 +525,13 @@ function renderCard(card) {
   } else {
     tile.append(glyph, title);
   }
-  if (camera) return tile;
+  if (actionable && card.status) tile.append(node("p", "card-status", card.status));
+  if (sensor) {
+    const values = measurements.filter(([, reading]) => reading.value != null).slice(0, 2)
+      .map(([, reading]) => `${reading.value.toLocaleString("es")} ${reading.unit}`);
+    tile.append(node("div", "card-status", values.join(" · ") || "Esperando lecturas"));
+  }
+  if (camera || actionable || sensor) return tile;
   if (card.kind === "app") {
     tile.append(button("Abrir", () => launch(card.app), "card-open"));
     return tile;
@@ -531,6 +545,71 @@ function renderCard(card) {
   tile.append(toggle);
   if (card.status) tile.append(node("div", "card-status", card.status));
   return tile;
+}
+
+function showActionCard(card) {
+  const dialog = $("action-card");
+  const controls = $("action-card-buttons");
+  const output = $("action-card-message");
+  const stateLabel = $("action-card-state");
+  const readings = $("action-card-readings");
+  const path = "/api/devices/card";
+  let busy = false;
+  let open = true;
+  $("action-card-title").textContent = card.label;
+  stateLabel.textContent = "Consultando estado…";
+  controls.replaceChildren();
+  readings.replaceChildren();
+  output.textContent = "";
+  dialog.showModal();
+  const timer = setInterval(() => { if (!document.hidden) update(); }, 3500);
+  dialog.addEventListener("close", () => {
+    open = false;
+    clearInterval(timer);
+    if (!dialog.open) restoreCardFocus(card.id);
+  }, { once: true });
+
+  async function update(action) {
+    if (!open || !dialog.open || busy) return;
+    busy = true;
+    if (action) for (const control of controls.children) control.disabled = true;
+    try {
+      const state = action ? await request(path, { id: card.id, action: action.id, confirmed: action.confirm }) :
+        await request(path + "?id=" + encodeURIComponent(card.id));
+      if (!open || !dialog.open) return;
+      stateLabel.textContent = state.status;
+      const saved = catalog.get(card.id);
+      if (saved && state.status !== saved.status) {
+        catalog.set(card.id, { ...saved, status: state.status });
+        renderCards();
+      }
+      readings.replaceChildren(...(state.readings ?? []).flatMap(reading =>
+        [node("dt", "", reading.label), node("dd", "", reading.value)]));
+      const focus = document.activeElement?.dataset.cardAction;
+      if (action || controls.children.length !== state.actions.length || state.actions.some((item, index) =>
+        controls.children[index]?.dataset.cardAction !== item.id)) {
+        controls.replaceChildren(...state.actions.map(item => {
+          const control = button(item.label, () => {
+            if (!busy && (!item.confirm || confirm(item.label + " · " + card.label + " ¿Confirmas?"))) update(item);
+          });
+          control.dataset.cardAction = item.id;
+          return control;
+        }));
+        if (focus) [...controls.children].find(control => control.dataset.cardAction === focus)?.focus();
+      }
+      output.textContent = state.demo ? "Modo Demo" : "";
+    } catch (error) {
+      if (open && dialog.open) {
+        stateLabel.textContent = "Estado no disponible";
+        controls.replaceChildren();
+        readings.replaceChildren();
+        output.textContent = error.message;
+      }
+    } finally {
+      busy = false;
+    }
+  }
+  update();
 }
 
 function pageCount() {
@@ -597,6 +676,7 @@ async function refresh() {
   if (refreshing) return;
   refreshing = true;
   refreshNetwork();
+  refreshBluetoothStatus();
   // A poll started during a switch command must not overwrite that update.
   const inFlight = new Set(pending);
   try {
@@ -697,6 +777,7 @@ function showSettingsSection(id) {
   }
   dialog.dispatchEvent(new CustomEvent("settingssectionchange", { detail: settingsSection }));
   if (id === "wifi-settings") refreshConnectionSettings();
+  if (id === "bluetooth-settings") refreshBluetoothDevices();
   if (id === "device-settings") refreshDevices();
   if (id === "integration-settings") refreshIntegrations();
   if (id === "sensor-settings") renderSensorSettings();
@@ -842,7 +923,72 @@ function paintNetworkIndicators(status) {
   $("network-indicators").setAttribute("aria-label", `${descriptions.join(". ")}. Abrir ajustes de red.`);
 }
 
-let integrationState = { plugins: [], connections: [], connectionProviders: [], demo: false };
+function paintBluetoothStatus(data) {
+  const available = Boolean(data.available);
+  const control = $("bluetooth-indicator");
+  control.hidden = !available;
+  control.dataset.state = data.powered ? "on" : "off";
+  control.title = data.powered ? "Bluetooth activado" : "Bluetooth apagado";
+  control.setAttribute("aria-label", control.title + ". Abrir Bluetooth.");
+  $("bluetooth-settings-tab").hidden = !available;
+  $("add-bluetooth-device").hidden = !available;
+  if (available !== bluetoothAvailable) {
+    bluetoothAvailable = available;
+    if (!$("device-find").hidden) renderDeviceTypes();
+  }
+}
+
+async function refreshBluetoothStatus() {
+  try { paintBluetoothStatus(await request("/api/bluetooth")); } catch {}
+}
+
+async function refreshBluetoothDevices() {
+  const control = $("refresh-bluetooth");
+  if (control.disabled) return;
+  control.disabled = true;
+  try {
+    const data = await request("/api/bluetooth?details=1");
+    paintBluetoothStatus(data);
+    $("manage-bluetooth").disabled = !data.manager;
+    const status = !data.available ? "No se detectó un adaptador Bluetooth." : !data.powered ? "Bluetooth apagado." :
+      data.devices.length ? "Dispositivos emparejados" : "No hay dispositivos Bluetooth emparejados.";
+    $("bluetooth-status").textContent = [status, data.demo ? "Modo Demo" : ""].filter(Boolean).join(" · ");
+    $("bluetooth-devices").replaceChildren(...data.devices.map(device => {
+      const row = node("li", "device-row");
+      row.append(node("strong", "", device.name), node("span", "", device.connected ? "Conectado" : "Desconectado"));
+      return row;
+    }));
+  } catch (error) {
+    $("bluetooth-status").textContent = error.message;
+  } finally {
+    control.disabled = false;
+  }
+}
+
+function openBluetooth(fromDevice = false) {
+  if (!fromDevice) return openSettings("bluetooth-settings");
+  showSettingsSection("bluetooth-settings");
+  setSettingsBack("Volver a Añadir dispositivo", () => {
+    showSettingsSection("device-settings");
+    showDeviceStep("find");
+    $("device-find-title").focus();
+  });
+}
+
+$("bluetooth-indicator").addEventListener("click", () => openBluetooth());
+$("add-bluetooth-device").addEventListener("click", () => openBluetooth(true));
+$("refresh-bluetooth").addEventListener("click", refreshBluetoothDevices);
+$("manage-bluetooth").addEventListener("click", async () => {
+  try {
+    await request("/api/launch", { app: "bluetooth" });
+    $("bluetooth-status").textContent = panelMode === "demo" ? "Gestor Bluetooth simulado." : "Gestor Bluetooth abierto.";
+  } catch (error) {
+    $("bluetooth-status").textContent = error.message;
+  }
+});
+
+let integrationState = { plugins: [], deviceTypes: [], connections: [], connectionProviders: [], demo: false };
+let manualDeviceKind = "";
 
 function appendIntegrationField(form, field, prefix, value = "") {
   const caption = node("label", "", field.label);
@@ -925,34 +1071,39 @@ async function testSavedDevice(device, control, result) {
   }
 }
 
-function addHostDiscovery(plugin, host) {
+function addHostDiscovery(plugin, host, field) {
   const results = node("ul", "integration-devices");
   const status = node("output");
   status.setAttribute("aria-live", "polite");
-  const find = button("Buscar IP en la red", async () => {
+  const bluetooth = plugin.transport === "bluetooth";
+  const find = button(bluetooth ? "Buscar por Bluetooth" : "Buscar IP en la red", async () => {
     find.disabled = true;
     results.replaceChildren();
     status.textContent = "Buscando equipos compatibles…";
     try {
       const { devices, unavailable } = await request("/api/integrations/discover", { plugin: plugin.id });
       for (const device of devices) {
+        const address = device[field.id];
+        if (!address) continue;
         const row = node("li", "field-row");
-        const select = button("Usar esta IP", () => {
-          if (host.control.value !== device.host) {
-            host.control.value = device.host;
+        const select = button(bluetooth ? "Seleccionar" : "Usar esta IP", () => {
+          if (host.control.value !== address) {
+            host.control.value = address;
             host.control.dispatchEvent(new Event("input", { bubbles: true }));
           }
-          status.textContent = "IP seleccionada: " + device.host + ". Introduce su token y pulsa Consultar modelo.";
+          status.textContent = bluetooth ? "Sensor seleccionado. Pulsa Probar conexión." :
+            "IP seleccionada: " + address + ". Introduce su token y pulsa Consultar modelo.";
           results.replaceChildren();
           host.control.focus();
         }, "quiet");
-        select.setAttribute("aria-label", "Usar IP " + device.host);
-        row.append(node("span", "", [device.host, device.model].filter(Boolean).join(" · ")), select);
+        select.setAttribute("aria-label", (bluetooth ? "Seleccionar sensor " : "Usar IP ") + address);
+        row.append(node("span", "", [address, device.model].filter(Boolean).join(" · ")), select);
         results.append(row);
       }
       status.textContent = unavailable.length ? "La búsqueda de este protocolo no está disponible en este equipo." :
-        devices.length ? "Elige la IP del equipo que quieres configurar." :
-          "Sin respuestas. Comprueba que el equipo esté encendido y en la misma red, o introduce su IP.";
+        devices.length ? (bluetooth ? "Selecciona el sensor que quieres configurar." : "Elige la IP del equipo que quieres configurar.") :
+          bluetooth ? "No se detectaron relojes Xiaomi. Acerca el sensor a la Pi y vuelve a buscar." :
+            "Sin respuestas. Comprueba que el equipo esté encendido y en la misma red, o introduce su IP.";
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -965,6 +1116,10 @@ function addHostDiscovery(plugin, host) {
 function connectDevice(plugin, device = {}, editing = false, goBack) {
   const { demo, connections } = integrationState;
   const camera = plugin.kind === "camera";
+  const actionCard = integrationState.deviceTypes?.some(type => type.id === plugin.kind && type.view === "actions");
+  const sensorCard = integrationState.deviceTypes?.some(type => type.id === plugin.kind && type.view === "sensor");
+  const fixedDeviceKind = (device.modeChange && device.kind !== "device") ||
+    ["light", "plug", "switch"].includes(device.addKind);
   const requireTest = !editing || Boolean(device.verifyConnection || device.modeChange || device.replacementDriver === plugin.id);
   const demoNotice = panelMode === "demo" ? "Cambia a modo Real para guardar la conexión." : "";
   showDeviceStep("connect", editing);
@@ -1003,12 +1158,12 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
     const target = field.advanced ? advancedFields : form;
     const secret = field.secret || field.type === "password";
     const value = secret ? "" : device[field.id] ?? "";
-    const fixedKind = device.modeChange && device.kind !== "device" && field.id === "kind";
+    const fixedKind = fixedDeviceKind && field.id === "kind";
     const descriptor = fixedKind ? { ...field, options: field.options.filter(([kind]) => kind === device.kind) } : field;
     const input = appendIntegrationField(target, descriptor, "connect", value);
     if (demo && field.realOnly) input.control.placeholder = "No se utiliza una credencial real en la demo";
     controls.set(field.id, { ...input, secret, field });
-    if (field.discover && plugin.discovery) addHostDiscovery(plugin, input);
+    if (field.discover && plugin.discovery) addHostDiscovery(plugin, input, field);
     if (target === advancedFields) input.control.addEventListener("invalid", () => { advanced.open = true; });
   }
   if (advancedFields.children.length) form.append(advanced);
@@ -1040,6 +1195,7 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
   function payload() {
     const data = Object.fromEntries(new FormData(form));
     delete data.placement;
+    if (!data.kind && device.kind && (plugin.deviceKinds ?? [plugin.kind]).includes(device.kind)) data.kind = device.kind;
     return { ...data, plugin: plugin.id, ...(editing ? { id: device.id } : {}),
       ...(device.modeChange ? { previous_driver: device.modeChange.driver } : {}) };
   }
@@ -1086,6 +1242,13 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
       if (camera) {
         showCamera({ label: snapshot.label, viewer: response.viewer });
         status(["Comprueba la imagen en el visor.", demoNotice].filter(Boolean).join(" "));
+      } else if (actionCard) {
+        status([`Conexión verificada. Estado: ${response.status}.`, demoNotice].filter(Boolean).join(" "));
+      } else if (sensorCard) {
+        const { temperature, humidity } = response.readings;
+        const readings = [temperature == null ? "" : `${temperature.toLocaleString("es")} °C`,
+          humidity == null ? "" : `${humidity.toLocaleString("es")} %`].filter(Boolean).join(" · ");
+        status([`Lecturas recibidas · ${readings}`, demoNotice].filter(Boolean).join(" "));
       } else {
         status("Conexión verificada. Estado: " + (response.on ? "encendido" : "apagado") +
           (response.demo ? " (simulación)." : ".") + (demoNotice ? " " + demoNotice : ""));
@@ -1113,7 +1276,7 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
         const apply = choice => {
           for (const [id, value] of Object.entries(choice.values)) {
             const input = controls.get(id);
-            if (input && !input.secret && !(device.modeChange && device.kind !== "device" && id === "kind")) {
+            if (input && !input.secret && !(fixedDeviceKind && id === "kind")) {
               input.control.value = String(value);
             }
           }
@@ -1121,7 +1284,12 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
           choices.replaceChildren();
           status(modelText + " Control seleccionado. Pulsa Probar conexión.");
         };
-        const matches = result.choices ?? [];
+        const allMatches = result.choices ?? [];
+        const matches = fixedDeviceKind ? allMatches.filter(choice => choice.values.kind === device.kind) : allMatches;
+        if (!matches.length && allMatches.length) {
+          status(modelText + " Los controles encontrados son de otro tipo. Vuelve a elegir el tipo de dispositivo.");
+          return;
+        }
         if (matches.length === 1) {
           apply(matches[0]);
         } else if (matches.length) {
@@ -1153,7 +1321,10 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
       choices.replaceChildren();
       try {
         const { devices } = await request("/api/integrations/browse", payload());
-        for (const item of devices) {
+        const domain = device.addKind === "light" ? "light." :
+          ["plug", "switch"].includes(device.addKind) ? "switch." : "";
+        const matches = devices.filter(item => !domain || item.id.startsWith(domain));
+        for (const item of matches) {
           const row = node("li", "field-row");
           row.append(node("span", "", item.label + " · " + item.id), button("Seleccionar", () => {
             controls.get("entity").control.value = item.id;
@@ -1163,7 +1334,7 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
           }, "quiet"));
           choices.append(row);
         }
-        status(devices.length ? "Selecciona una luz o un enchufe." : "No se encontraron equipos compatibles en esta integración.");
+        status(matches.length ? "Selecciona el equipo que quieres añadir." : "No se encontraron equipos compatibles en esta integración.");
       } catch (error) {
         status(error.message);
       } finally {
@@ -1187,7 +1358,7 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
   if (plugin.alternate && !editing) {
     const alternate = integrationState.plugins.find(item => item.id === plugin.alternate.id);
     if (alternate) actions.append(button(plugin.alternate.label, () =>
-      connectDevice(alternate, { label: name.value }), "quiet"));
+      connectDevice(alternate, { label: name.value, kind: device.kind, addKind: device.addKind }), "quiet"));
   }
   form.append(actions, result);
   form.addEventListener("submit", async event => {
@@ -1255,20 +1426,42 @@ async function refreshDevices() {
     devices.sort((left, right) => left.label.localeCompare(right.label, "es"));
     list.replaceChildren(...devices.map(deviceRow));
     if (!devices.length) $("device-message").textContent = "Todavía no hay dispositivos guardados.";
-    $("manual-device-plugin").replaceChildren(new Option("Selecciona cómo conectar el equipo", ""),
-      ...plugins.map(plugin => new Option(plugin.label, plugin.id)));
+    renderDeviceTypes();
     $("discover-devices").disabled = !plugins.some(plugin => plugin.discovery);
   } catch (error) {
     $("device-message").textContent = error.message;
   }
 }
 
-const deviceKinds = { light: "Luz", plug: "Enchufe", camera: "Cámara" };
+function deviceType(kind) {
+  return integrationState.deviceTypes?.find(item => item.id === kind);
+}
+
+function renderDeviceTypes() {
+  const types = (integrationState.deviceTypes ?? []).filter(type => type.view !== "sensor" || bluetoothAvailable);
+  $("device-type-picker").replaceChildren(...types.map(type => {
+    const control = button(type.label, () => {
+      manualDeviceKind = type.id;
+      const methods = integrationState.plugins.filter(plugin => (plugin.deviceKinds ?? [plugin.kind]).includes(type.id));
+      renderDeviceTypes();
+      if (methods.length === 1) connectDevice(methods[0], { kind: type.id, addKind: type.id });
+      else $("manual-device-plugin").focus();
+    }, "quiet");
+    control.dataset.deviceKind = type.id;
+    control.setAttribute("aria-pressed", String(type.id === manualDeviceKind));
+    control.prepend(icon(type.icon));
+    return control;
+  }));
+  const matching = integrationState.plugins.filter(plugin => (plugin.deviceKinds ?? [plugin.kind]).includes(manualDeviceKind));
+  $("manual-device-form").hidden = matching.length < 2;
+  $("manual-device-plugin").replaceChildren(new Option("Selecciona cómo conectar el equipo", ""),
+    ...matching.map(plugin => new Option(plugin.label, plugin.id)));
+}
 
 function deviceRow(device) {
   const row = node("li", "device-row");
   const badge = node("span", "device-row-icon");
-  badge.append(icon(Object.hasOwn(deviceKinds, device.kind) ? device.kind : "device"));
+  badge.append(icon(deviceType(device.kind)?.icon ?? "device"));
   const info = node("div", "device-row-info");
   const rooms = (spaces ?? []).filter(space => space.cards.includes(device.id)).map(space => space.label);
   info.append(node("strong", "", device.label), node("small", "", rooms.join(", ") || "Sin espacio"));
@@ -1277,6 +1470,8 @@ function deviceRow(device) {
     const view = button("Ver directo", () => showCamera(device), "quiet");
     view.setAttribute("aria-label", "Ver directo de " + device.label);
     actions.append(view);
+  } else if (deviceType(device.kind)?.view === "actions") {
+    actions.append(button("Ver controles", () => showActionCard(device), "quiet"));
   }
   const edit = button("Editar", () => editSavedDevice(device, edit), "quiet");
   edit.setAttribute("aria-label", "Editar " + device.label);
@@ -1379,14 +1574,15 @@ function editSavedDevice(device, editButton) {
     }
   });
   const connection = integrationState.connections.find(item => item.id === device.connection_id);
-  const details = [deviceKinds[device.kind] ?? "Dispositivo", device.plugin?.label, connection?.label];
+  const details = [deviceType(device.kind)?.label ?? "Dispositivo", device.plugin?.label, connection?.label];
   if (!device.plugin) details.push(device.replacementDriver ? "Pendiente de conectar por IP" : "Sin integración");
   section.replaceChildren(node("h2", "", device.label),
     node("p", "", [...new Set(details.filter(Boolean))].join(" · ")), form);
   const reopen = () => editSavedDevice(device, editButton);
   const currentDriver = device.plugin?.id ?? device.driver;
   const modes = integrationState.plugins.filter(plugin => plugin.id !== currentDriver &&
-    ((plugin.deviceKinds ?? [plugin.kind]).includes(device.kind) || (device.kind === "device" && !plugin.view)));
+    ((plugin.deviceKinds ?? [plugin.kind]).includes(device.kind) ||
+      (device.kind === "device" && !plugin.view && deviceType(plugin.kind)?.view !== "actions")));
   const modeActions = node("div", "device-editor-actions");
   if (device.plugin) {
     const changeWithinPlugin = !modes.length && Boolean(device.plugin.connectionDriver);
@@ -1500,13 +1696,15 @@ $("add-connection").addEventListener("click", () => {
   if (provider) editConnection(provider);
 });
 $("add-device").addEventListener("click", () => {
+  manualDeviceKind = "";
+  renderDeviceTypes();
   showDeviceStep("find");
   $("device-find-title").focus();
 });
 $("manual-device-form").addEventListener("submit", event => {
   event.preventDefault();
   const plugin = integrationState.plugins.find(item => item.id === $("manual-device-plugin").value);
-  if (plugin) connectDevice(plugin);
+  if (plugin) connectDevice(plugin, { kind: manualDeviceKind, addKind: manualDeviceKind });
 });
 $("settings").addEventListener("close", () => {
   showDeviceStep("overview");

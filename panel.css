@@ -68,6 +68,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 #voice-settings p { margin: 0; font-size: 14px; }
 #voice-message { font-size: 15px; font-weight: 650; color: #94deff; }
 #network-indicators { display: flex; gap: 5px; background: transparent; padding: 2px; }
+#bluetooth-indicator { background: transparent; }
 .network-indicator { display: grid; grid-template-columns: auto auto; align-items: center; gap: 4px; padding: 6px; border: 1px solid #354660; border-radius: 9px; color: var(--muted); font-size: 11px; }
 .network-indicator span { grid-column: 1 / -1; text-align: center; }
 .network-indicator::after { content: ""; grid-column: 2; grid-row: 1; width: 7px; height: 7px; border-radius: 100%; background: currentColor; }
@@ -269,6 +270,15 @@ output { color: #bbd5ee; font-size: 13px; }
 .integration-devices li { justify-content: space-between; flex-wrap: wrap; }
 .integration .field-row { flex-wrap: wrap; }
 #device-find .field-row, #integration-settings .field-row { flex-wrap: wrap; }
+.device-type-picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.device-type-picker button { display: grid; align-content: center; justify-items: center; gap: 6px; min-height: 62px; }
+.device-type-picker button[aria-pressed="true"] { background: #254c7c; }
+#action-card { width: min(94vw, 430px); }
+#action-card-buttons { flex-wrap: wrap; }
+#action-card-readings { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; }
+#action-card-readings:empty { display: none; }
+#action-card-readings dd { margin: 0; }
+#action-card-message { display: block; margin-top: 8px; }
 .device-add-option { display: grid; justify-items: start; gap: 8px; padding: 12px;
   margin: 0 0 10px; border: 1px solid #304661; border-radius: 8px; }
 .device-add-option h3, .device-add-option p, .device-add-option ul { margin: 0; }

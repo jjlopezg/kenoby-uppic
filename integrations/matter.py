@@ -7,8 +7,8 @@ ID = "matter"
 LABEL = "Matter · Home Assistant"
 CONNECTION_DRIVER = home_assistant.ID
 KIND = "plug"
-KINDS = ("plug", "light")
-METERING_KINDS = KINDS
+KINDS = ("plug", "light", "switch")
+METERING_KINDS = ("plug", "light")
 HELP = "Empareja el equipo con Matter en Home Assistant usando su código. Después busca sus luces y enchufes aquí."
 FIELDS = [
     *home_assistant.CONNECTION_FIELDS,
