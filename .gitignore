@@ -1,5 +1,7 @@
 /.integration-credentials/
 /.demo-integrations.json
+/.shortcut-programs.json
+/.sensor-history.sqlite3*
 /.vs/
 /config.json
 __pycache__/

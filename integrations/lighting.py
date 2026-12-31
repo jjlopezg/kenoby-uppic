@@ -16,6 +16,16 @@ def color(value):
     return {"value": f"#{value:06x}"} if type(value) is int and 0 <= value <= 0xFFFFFF else None
 
 
+def choice(value, options, labels=None):
+    values = list(dict.fromkeys(item for item in options if isinstance(item, str) and item))
+    if not values:
+        return None
+    control = {"value": value if value in values else None, "options": values}
+    if labels:
+        control["option_labels"] = labels
+    return control
+
+
 def setting_value(controls, change):
     key, value = change
     control = controls.get(key)
@@ -27,7 +37,7 @@ def setting_value(controls, change):
         return int(value[1:], 16)
     if "options" in control:
         if not isinstance(value, str) or value not in control["options"]:
-            raise ValueError("Selecciona un efecto disponible en la bombilla.")
+            raise ValueError("Selecciona una de las opciones disponibles.")
         return value
     low, high, step = control["min"], control["max"], control["step"]
     if type(value) is not int or not low <= value <= high or (value - low) % step:

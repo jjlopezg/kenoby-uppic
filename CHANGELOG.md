@@ -1,5 +1,21 @@
 # Historial de versiones
 
+## 0.1.5
+
+- **Puerto local.** Upic, la demo y el instalador de arranque de la Pi usan el puerto fijo 8080 por defecto.
+
+## 0.1.4
+
+- **Historial.** Toca un sensor para consultar su gráfica de 24 horas o 7 días. Las fichas con medidor muestran sus lecturas eléctricas y la misma gráfica con selector de lectura y periodo.
+
+## 0.1.3
+
+- **Luces y enchufes.** Las fichas incorporan preajustes, modos de luz y controles del enchufe según el modelo. Los dispositivos Matter muestran las lecturas eléctricas asociadas cuando la conexión las expone.
+
+## 0.1.2
+
+- **Accesos rápidos.** Elige una aplicación de Upic, una página web o un ejecutable del equipo. Usa **Probar** antes de guardar y decide si también aparece en la barra inferior.
+
 ## 0.1.1
 
 - **Inicio y voz.** Arranque de Upic y Chromium con el escritorio de la Pi. La voz recupera el micrófono configurado y reintenta si la entrada de audio tarda en estar disponible.

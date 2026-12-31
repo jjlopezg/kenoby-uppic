@@ -19,7 +19,7 @@ def desktop_exec(args):
 
 def main():
     parser = argparse.ArgumentParser(description="Inicia Upic y Chromium al entrar en el escritorio de la Pi.")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=8080, help="Puerto fijo de Upic (predeterminado: 8080)")
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
     args = parser.parse_args()
     if not sys.platform.startswith("linux") or os.geteuid() == 0:

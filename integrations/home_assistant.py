@@ -2,11 +2,12 @@
 
 from ipaddress import ip_address
 import json
+import math
 import re
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from .lighting import color, setting_value, slider
+from .lighting import choice, color, setting_value, slider
 
 ID = "home_assistant"
 LABEL = "Home Assistant"
@@ -97,6 +98,63 @@ def power(config, on=None, secrets=None):
     return state == "on"
 
 
+ELECTRICAL_UNITS = {
+    "power": ("power", {"mW": 0.001, "W": 1, "kW": 1000, "MW": 1000000}),
+    "energy": ("total", {"mWh": 0.000001, "Wh": 0.001, "kWh": 1, "MWh": 1000,
+                         "J": 1 / 3600000, "kJ": 1 / 3600, "MJ": 1 / 3.6}),
+    "voltage": ("voltage", {"mV": 0.001, "V": 1, "kV": 1000}),
+    "current": ("current", {"µA": 0.000001, "mA": 0.001, "A": 1}),
+    "frequency": ("frequency", {"Hz": 1, "kHz": 1000}),
+}
+
+
+def electrical_metrics(config, secrets, integration):
+    """Read metering entities belonging to the configured device and integration."""
+    template = (
+        "{% set entity = " + json.dumps(config["entity"]) + " %}"
+        "{% set device = device_id(entity) %}"
+        "{% set ids = integration_entities(" + json.dumps(integration) + ") %}"
+        "{% set ns = namespace(actuators=[], sensors=[]) %}"
+        "{% if device %}{% for id in device_entities(device) if id in ids %}"
+        "{% set domain = id.split('.')[0] %}"
+        "{% if domain in ['switch', 'light', 'fan', 'cover', 'climate', 'valve', 'water_heater'] %}"
+        "{% set ns.actuators = ns.actuators + [id] %}"
+        "{% elif domain == 'sensor' and state_attr(id, 'device_class') in "
+        + json.dumps(list(ELECTRICAL_UNITS)) + " %}"
+        "{% set ns.sensors = ns.sensors + [[state_attr(id, 'device_class'), "
+        "state_attr(id, 'unit_of_measurement'), state_attr(id, 'state_class'), states(id)]] %}"
+        "{% endif %}{% endfor %}{% endif %}"
+        "{{ (ns.sensors if ns.actuators == [entity] else []) | to_json }}"
+    )
+    try:
+        rows = api(config["host"], secrets["token"], "/api/template", {"template": template})
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(rows, list):
+        return {}
+    candidates = {}
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 4:
+            continue
+        kind, unit, state_class, value = row
+        if not isinstance(kind, str) or not isinstance(unit, str) or kind not in ELECTRICAL_UNITS:
+            continue
+        if kind == "energy" and state_class not in ("total_increasing", "total"):
+            continue
+        key, units = ELECTRICAL_UNITS[kind]
+        if unit not in units:
+            continue
+        try:
+            number = float(value) * units[unit] if type(value) in (str, int, float) else None
+        except (ValueError, OverflowError):
+            number = None
+        if number is not None and (not math.isfinite(number) or (key in ("total", "frequency") and number < 0)):
+            number = None
+        candidates.setdefault(key, []).append(number)
+    # Multiple entities of one class may report different channels or directions.
+    return {key: values[0] for key, values in candidates.items() if len(values) == 1 and values[0] is not None}
+
+
 def light_controls(config, change=None, secrets=None):
     host, entity, token = config["host"], config["entity"], secrets["token"]
     if not entity.startswith("light."):
@@ -121,16 +179,30 @@ def light_controls(config, change=None, secrets=None):
                 controls["color"] = color((rgb[0] << 16) | (rgb[1] << 8) | rgb[2])
         options = [effect for effect in attrs.get("effect_list") or [] if isinstance(effect, str)]
         if options:
-            controls["effect"] = {"value": attrs.get("effect"), "options": options}
+            controls["effect"] = choice(attrs.get("effect"), options)
+        if "white" in modes:
+            controls["white"] = {"type": "action"}
+        features = attrs.get("supported_features")
+        if type(features) is int and features & 8:  # LightEntityFeature.FLASH
+            controls["flash"] = {"type": "action"}
         return {"on": state["state"] == "on", "controls": {key: item for key, item in controls.items() if item}}
 
     state = read()
     if change:
         key = change[0]
-        value = setting_value(state["controls"], change)
-        fields = {"brightness": "brightness_pct", "temperature": "color_temp_kelvin", "color": "rgb_color", "effect": "effect"}
-        if key == "color":
-            value = [value >> 16, (value >> 8) & 255, value & 255]
-        api(host, token, "/api/services/light/turn_on", {"entity_id": entity, fields[key]: value})
+        if state["controls"].get(key, {}).get("type") == "action":
+            if change[1] is not True:
+                raise ValueError("Selecciona una acción disponible en la luz.")
+            brightness = state["controls"].get("brightness", {}).get("value", 100)
+            fields = {"white": {"white": max(1, round(brightness * 255 / 100))},
+                      "flash": {"flash": "short"}}[key]
+        else:
+            value = setting_value(state["controls"], change)
+            field = {"brightness": "brightness_pct", "temperature": "color_temp_kelvin",
+                     "color": "rgb_color", "effect": "effect"}[key]
+            if key == "color":
+                value = [value >> 16, (value >> 8) & 255, value & 255]
+            fields = {field: value}
+        api(host, token, "/api/services/light/turn_on", {"entity_id": entity, **fields})
         state = read()
     return state

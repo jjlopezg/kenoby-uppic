@@ -12,8 +12,8 @@
     {"id": "luz-taller", "label": "Luz Xiaomi · Taller", "kind": "light", "demo_on": false},
     {"id": "enchufe-mesa", "label": "Enchufe · Mesa", "kind": "plug", "demo_on": true, "demo_meter": true},
     {"id": "enchufe-impresora", "label": "Enchufe · Impresora", "kind": "plug", "demo_on": false},
-    {"id": "luz-oficina", "label": "Luz · Oficina", "kind": "light", "demo_on": true},
-    {"id": "enchufe-monitor", "label": "Enchufe · Monitor", "kind": "plug", "demo_on": false}
+    {"id": "luz-oficina", "label": "Luz · Oficina", "kind": "light", "demo_on": true, "demo_profile": "tapo-color"},
+    {"id": "enchufe-monitor", "label": "Enchufe · Monitor", "kind": "plug", "demo_on": false, "demo_profile": "matter-meter"}
   ],
   "cameras": [
     {"id": "entrada", "label": "Cámara Xiaomi · Entrada"}

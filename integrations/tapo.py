@@ -5,12 +5,13 @@ from colorsys import hsv_to_rgb, rgb_to_hsv
 from contextlib import asynccontextmanager
 from ipaddress import IPv4Address
 
-from .lighting import color, setting_value, slider
+from .lighting import choice, color, setting_value, slider
 from .outlet import plug_setting_value, reading
 
 ID = "tapo"
 LABEL = "TP-Link Tapo"
 KIND = "plug"
+METERING_KINDS = ("plug",)
 HELP = "Busca tu Tapo en la red o introduce su IP. Para los modelos Matter, puedes usar la integración Matter sin cuenta TP-Link."
 ALTERNATE = {"id": "matter", "label": "Usar Matter si es compatible"}
 FIELDS = [
@@ -112,7 +113,7 @@ def power(config, on=None, secrets=None):
     return asyncio.run(set_or_read_power(config, on, secrets))
 
 
-def read_light(device, light, effects):
+def read_light(device, light, effects, preset):
     controls = {}
     if light.has_feature("brightness"):
         controls["brightness"] = slider(light.brightness, 1, 100)
@@ -124,7 +125,14 @@ def read_light(device, light, effects):
         rgb = [round(channel * 255) for channel in hsv_to_rgb(hsv.hue / 360, hsv.saturation / 100, 1)]
         controls["color"] = color((rgb[0] << 16) | (rgb[1] << 8) | rgb[2])
     if effects and effects.effect_list:
-        controls["effect"] = {"value": effects.effect, "options": list(effects.effect_list)}
+        controls["effect"] = choice(effects.effect, effects.effect_list)
+    if preset:
+        from kasa import KasaException
+
+        try:
+            controls["preset"] = choice(preset.value, preset.choices or ())
+        except (KasaException, KeyError, ValueError):
+            pass
     return {"on": device.is_on, "controls": {key: item for key, item in controls.items() if item}}
 
 
@@ -135,11 +143,12 @@ async def adjust_light(config, change, secrets):
         await device.update()
         light = device.modules.get(Module.Light)
         effects = device.modules.get(Module.LightEffect)
+        preset = device.features.get("light_preset")
         if light is None:
             if change:
                 raise ValueError("Esta bombilla solo admite el control de encendido.")
             return {"on": device.is_on, "controls": {}}
-        state = read_light(device, light, effects)
+        state = read_light(device, light, effects, preset)
         if change:
             value = setting_value(state["controls"], change)
             if change[0] == "brightness":
@@ -148,11 +157,13 @@ async def adjust_light(config, change, secrets):
                 await light.set_color_temp(value)
             elif change[0] == "effect":
                 await effects.set_effect(value)
+            elif change[0] == "preset":
+                await preset.set_value(value)
             else:
                 hue, saturation, _ = rgb_to_hsv((value >> 16) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255)
                 await light.set_hsv(round(hue * 360) % 360, round(saturation * 100))
             await device.update()
-            state = read_light(device, light, effects)
+            state = read_light(device, light, effects, preset)
         return state
 
 
@@ -160,7 +171,7 @@ def light_controls(config, change=None, secrets=None):
     return asyncio.run(adjust_light(config, change, secrets))
 
 
-PLUG_SWITCHES = {"auto_off_enabled": "auto_off", "led": "led"}
+PLUG_SWITCHES = {"auto_off_enabled": "auto_off", "led": "led", "child_lock": "child_lock"}
 PLUG_METERS = {
     "current_consumption": "power", "consumption_today": "today",
     "consumption_this_month": "month", "consumption_total": "since_reboot",

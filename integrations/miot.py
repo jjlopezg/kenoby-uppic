@@ -10,12 +10,13 @@ from time import monotonic
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-from .lighting import color, setting_value, slider
-from .outlet import reading
+from .lighting import choice, color, setting_value, slider
+from .outlet import plug_setting_value, reading
 
 ID = "miot"
 LABEL = "Xiaomi MIoT · IP y token"
 KIND = "device"
+METERING_KINDS = ("plug",)
 HELP = "Busca la IP, introduce el token del equipo y pulsa Consultar modelo. Si hay una ficha pública, Upic sugiere el control de encendido."
 SPEC_ROOT = "https://miot-spec.org/miot-spec-v2"
 DISCOVERY_PORT = 54321
@@ -195,6 +196,13 @@ def power(config, on=None, secrets=None):
     return bool(value)
 
 
+def property_choices(field, value):
+    labels = {str(item["value"]): str(item.get("description") or item["value"])[:100]
+              for item in (field.get("value-list") or []) if isinstance(item, dict)
+              and type(item.get("value")) is int}
+    return choice(str(value), labels, labels) if type(value) is int else None
+
+
 def light_controls(config, change=None, secrets=None):
     client = miot_client(config, secrets)
     siid, piid = config["siid"], config["piid"]
@@ -209,7 +217,7 @@ def light_controls(config, change=None, secrets=None):
 
     fields = {}
     controls = {}
-    names = {"brightness": "brightness", "color-temperature": "temperature", "color": "color"}
+    names = {"brightness": "brightness", "color-temperature": "temperature", "color": "color", "mode": "mode"}
     for service in spec.get("services", []):
         if service.get("iid") != siid:
             continue
@@ -226,6 +234,8 @@ def light_controls(config, change=None, secrets=None):
             limits = field.get("value-range", [])
             if key == "color":
                 control = color(value)
+            elif key == "mode":
+                control = property_choices(field, value)
             elif isinstance(limits, list) and len(limits) == 3:
                 control = slider(value, *limits)
             else:
@@ -236,6 +246,8 @@ def light_controls(config, change=None, secrets=None):
     if change:
         key = change[0]
         value = setting_value(controls, change)
+        if key == "mode":
+            value = int(value)
         if client.set_property_by(siid, fields[key], value)[0].get("code") != 0:
             raise ValueError("La bombilla Xiaomi rechazó el ajuste.")
         changed = client.get_property_by(siid, fields[key])[0]
@@ -243,7 +255,7 @@ def light_controls(config, change=None, secrets=None):
             if key == "color":
                 controls[key] = color(changed.get("value")) or controls[key]
             elif type(changed.get("value")) is int:
-                controls[key]["value"] = changed["value"]
+                controls[key]["value"] = str(changed["value"]) if key == "mode" else changed["value"]
         response = client.get_property_by(siid, piid)[0]
         if response.get("code") == 0 and response.get("value") in (0, 1):
             on = response["value"]
@@ -258,19 +270,22 @@ OUTLET_METERS = {
 }
 
 
-def outlet_meter_fields(spec, siid):
+def outlet_services(spec, siid):
     services = spec.get("services", [])
-    for service in services:
-        if service.get("iid") == siid:
-            break
-    else:
-        return {}
-    candidates = [service]
-    outlets = [item for item in services if spec_type(item, "service") in ("outlet", "switch")]
-    meters = [item for item in services if spec_type(item, "service") == "power-consumption"]
+    outlet = next((service for service in services if service.get("iid") == siid), None)
+    if outlet is None:
+        return []
+    outlets = [item for item in services if spec_type(item, "service") in ("outlet", "switch", "light")]
+    return [outlet, *(item for item in services if item is not outlet)] if outlets == [outlet] else [outlet]
+
+
+def outlet_meter_fields(spec, siid):
     # A shared meter on a multi-outlet strip cannot be attributed to one socket.
-    if outlets == [service] and len(meters) == 1:
-        candidates.extend(meters)
+    outlet, *shared = outlet_services(spec, siid) or [None]
+    if outlet is None:
+        return {}
+    meters = [item for item in shared if spec_type(item, "service") == "power-consumption"]
+    candidates = [outlet, *meters] if len(meters) == 1 else [outlet]
     fields = {}
     for candidate in candidates:
         iid = candidate.get("iid")
@@ -290,9 +305,28 @@ def outlet_meter_fields(spec, siid):
     return fields
 
 
+def outlet_setting_fields(spec, siid):
+    fields = {}
+    for service in outlet_services(spec, siid):
+        iid = service.get("iid")
+        if type(iid) is not int:
+            continue
+        kind = spec_type(service, "service")
+        for field in service.get("properties", []):
+            prop = spec_type(field, "property")
+            piid = field.get("iid")
+            if type(piid) is not int or not {"read", "write"}.issubset(field.get("access") or []):
+                continue
+            if iid == siid and prop == "default-power-on-state":
+                fields.setdefault("power_restore", []).append((iid, piid, field))
+            elif (kind, prop) == ("indicator-light", "on") and field.get("format") == "bool":
+                fields.setdefault("led", []).append((iid, piid, field))
+            elif kind in ("switch", "outlet", "physical-controls-locked") and prop == "physical-controls-locked" and field.get("format") == "bool":
+                fields.setdefault("child_lock", []).append((iid, piid, field))
+    return {key: items[0] for key, items in fields.items() if len(items) == 1}
+
+
 def plug_controls(config, change=None, secrets=None):
-    if change:
-        raise ValueError("Esta conexión solo ofrece encendido y apagado.")
     from miio.exceptions import DeviceException
 
     client = miot_client(config, secrets)
@@ -303,15 +337,39 @@ def plug_controls(config, change=None, secrets=None):
         raise ValueError("No se pudo leer el estado del enchufe Xiaomi.")
     metrics = {}
     try:
-        fields = outlet_meter_fields(model_spec(client.info().model), siid)
+        spec = model_spec(client.info().model)
     except (OSError, ValueError, KeyError, TypeError, DeviceException):
-        fields = {}
-    for key, (service, prop, factor) in fields.items():
+        spec = {}
+
+    def read(service, prop):
         try:
             result = client.get_property_by(service, prop)[0]
-            value = result.get("value")
-            if result.get("code") == 0 and reading(value) and reading(value * factor):
-                metrics[key] = value * factor
+            return result.get("value") if result.get("code") == 0 else None
         except (DeviceException, IndexError):
-            continue
-    return {"on": bool(on), "controls": {}, "metrics": metrics}
+            return None
+
+    def read_setting(key, field, value):
+        if key == "power_restore":
+            return property_choices(field, value)
+        if type(value) in (bool, int) and value in (0, 1):
+            return {"type": "toggle", "value": bool(value)}
+        return None
+
+    settings = outlet_setting_fields(spec, siid)
+    controls = {}
+    for key, (service, prop, field) in settings.items():
+        if control := read_setting(key, field, read(service, prop)):
+            controls[key] = control
+    if change:
+        key = change[0]
+        value = plug_setting_value(controls, change)
+        service, prop, field = settings[key]
+        if client.set_property_by(service, prop, int(value) if key == "power_restore" else value)[0].get("code") != 0:
+            raise ValueError("El enchufe Xiaomi rechazó el ajuste.")
+        if control := read_setting(key, field, read(service, prop)):
+            controls[key] = control
+    for key, (service, prop, factor) in outlet_meter_fields(spec, siid).items():
+        value = read(service, prop)
+        if reading(value) and reading(value * factor):
+            metrics[key] = value * factor
+    return {"on": bool(on), "controls": controls, "metrics": metrics}

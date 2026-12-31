@@ -4,11 +4,70 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from integrations import home_assistant, miot
+from integrations import home_assistant, matter, miot
 from panel import Panel
 
 
 class XiaomiTests(unittest.TestCase):
+    def test_matter_reads_matching_electrical_units_and_keeps_unavailable_values_out(self):
+        config = {"host": "http://127.0.0.1:8123", "entity": "switch.enchufe"}
+        secrets = {"token": "test-key"}
+        sensors = [
+            ["power", "mW", "measurement", "24700"],
+            ["energy", "Wh", "total_increasing", "1284"],
+            ["voltage", "V", "measurement", "230.1"],
+            ["current", "mA", "measurement", "0"],
+            ["frequency", "Hz", "measurement", "unavailable"],
+            ["battery", "%", "measurement", "82"],
+        ]
+        with patch.object(home_assistant, "api", side_effect=[{"state": "on"}, sensors]) as api:
+            result = matter.plug_controls(config, secrets=secrets)
+        self.assertTrue(result["on"])
+        self.assertEqual(result["controls"], {})
+        self.assertEqual(result["metrics"], {"power": 24.7, "total": 1.284, "voltage": 230.1, "current": 0.0})
+        template = api.call_args.args[3]["template"]
+        self.assertIn('integration_entities("matter")', template)
+        self.assertIn("device_entities(device)", template)
+        self.assertIn("ns.actuators == [entity]", template)
+
+    def test_matter_plug_keeps_switch_controls_when_metering_is_missing(self):
+        config = {"host": "http://127.0.0.1:8123", "entity": "switch.enchufe"}
+        secrets = {"token": "test-key"}
+        for sensors in ([], OSError("no template access"),
+                        [["energy", "kWh", "total", "1"], ["energy", "kWh", "total", "2"]]):
+            with self.subTest(sensors=sensors), patch.object(home_assistant, "api", side_effect=[{"state": "off"}, sensors]):
+                self.assertEqual(matter.plug_controls(config, secrets=secrets), {"on": False, "controls": {}, "metrics": {}})
+
+    def test_matter_light_exposes_white_and_flash_only_when_declared(self):
+        config = {"host": "http://127.0.0.1:8123", "entity": "light.taller"}
+        secrets = {"token": "test-key"}
+        plain = {"state": "on", "attributes": {"supported_color_modes": ["onoff"], "supported_features": 0}}
+        featured = {"state": "on", "attributes": {"supported_color_modes": ["rgbw", "white"], "brightness": 128,
+                                                "supported_features": 8}}
+        with patch.object(home_assistant, "api", side_effect=[plain, []]):
+            self.assertEqual(matter.light_controls(config, secrets=secrets)["controls"], {})
+        with patch.object(home_assistant, "api", side_effect=[featured, [], featured, []]) as api:
+            result = matter.light_controls(config, change=("white", True), secrets=secrets)
+        self.assertEqual(result["controls"]["flash"], {"type": "action"})
+        self.assertIn("white", result["controls"])
+        self.assertEqual(api.call_args_list[1].args[2], "/api/services/light/turn_on")
+        self.assertEqual(api.call_args_list[1].args[3], {"entity_id": "light.taller", "white": 128})
+
+    def test_miot_outlet_settings_are_writable_and_owned_by_the_outlet(self):
+        def property_data(iid, name, fmt, access):
+            return {"iid": iid, "type": f"urn:miot-spec-v2:property:{name}:1", "format": fmt, "access": access}
+
+        outlet = {"iid": 2, "type": "urn:miot-spec-v2:service:outlet:1", "properties": [
+            property_data(2, "default-power-on-state", "uint8", ["read", "write"]),
+            property_data(3, "physical-controls-locked", "bool", ["read"]),
+        ]}
+        indicator = {"iid": 3, "type": "urn:miot-spec-v2:service:indicator-light:1", "properties": [
+            property_data(1, "on", "bool", ["read", "write"]),
+        ]}
+        self.assertEqual(set(miot.outlet_setting_fields({"services": [outlet, indicator]}, 2)), {"led", "power_restore"})
+        strip = {"services": [outlet, indicator, {**outlet, "iid": 4}]}
+        self.assertEqual(set(miot.outlet_setting_fields(strip, 2)), {"power_restore"})
+
     def test_plug_meter_maps_only_known_units_to_the_correct_outlet(self):
         outlet = {"iid": 2, "type": "urn:miot-spec-v2:service:outlet:1", "properties": []}
         meter = {"iid": 3, "type": "urn:miot-spec-v2:service:power-consumption:1", "properties": [

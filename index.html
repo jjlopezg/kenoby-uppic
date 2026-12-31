@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/panel.css">
   <link rel="stylesheet" href="/multimedia.css">
   <script src="/panel.js" defer></script>
+  <script src="/sensor-history.js" defer></script>
   <script src="/scenes.js" defer></script>
   <script src="/multimedia.js" defer></script>
   <script src="/upic.js" defer></script>
@@ -313,15 +314,29 @@
           <select id="shortcut-select"></select>
           <label for="shortcut-name">Nombre</label>
           <input id="shortcut-name" required maxlength="45" autocomplete="off">
-          <label for="shortcut-app">Destino</label>
-          <select id="shortcut-app"></select>
+          <label for="shortcut-type">Destino</label>
+          <select id="shortcut-type">
+            <option value="app">Aplicación de Upic</option>
+            <option value="web">Página web</option>
+            <option value="program">Programa local</option>
+          </select>
+          <div id="shortcut-upic" class="camera-settings">
+            <label for="shortcut-app">Aplicación</label>
+            <select id="shortcut-app"></select>
+          </div>
           <div id="shortcut-web" class="camera-settings" hidden>
             <label for="shortcut-url">Dirección web</label>
             <input id="shortcut-url" type="url" maxlength="512" placeholder="https://ejemplo.com">
           </div>
+          <div id="shortcut-program" class="camera-settings" hidden>
+            <label for="shortcut-path">Ruta del ejecutable</label>
+            <input id="shortcut-path" type="text" readonly placeholder="Elige un programa de este equipo">
+            <div class="field-row"><button id="shortcut-choose-program" class="quiet" type="button">Examinar…</button></div>
+          </div>
           <label class="option"><input id="shortcut-in-dock" type="checkbox"> Mostrar también en la barra inferior</label>
           <div class="field-row">
             <button type="submit">Guardar acceso</button>
+            <button id="try-shortcut" class="quiet" type="button">Probar</button>
             <button id="delete-shortcut" class="quiet" type="button">Eliminar</button>
           </div>
         </form>
@@ -444,6 +459,30 @@
       <output id="shutdown-message" aria-live="polite"></output>
     </div>
   </dialog>
+  <dialog id="sensor-history" aria-labelledby="history-title">
+    <div class="dialog-body">
+      <header class="dialog-heading">
+        <h1 id="history-title">Historial</h1>
+        <form method="dialog"><button class="quiet" type="submit" data-icon="close" aria-label="Cerrar historial"></button></form>
+      </header>
+      <div id="sensor-history-slot">
+        <section id="history-content" aria-label="Gráfica de historial">
+          <div class="field-row history-toolbar">
+            <label id="history-metric-label" hidden>Lectura <select id="history-metric"></select></label>
+            <div class="field-row" role="group" aria-label="Periodo del historial">
+              <button type="button" class="quiet" data-period="day" aria-pressed="true">24 horas</button>
+              <button type="button" class="quiet" data-period="week" aria-pressed="false">7 días</button>
+            </div>
+          </div>
+          <p id="history-live"></p>
+          <canvas id="history-chart" role="img" aria-label="Historial de lecturas" hidden></canvas>
+          <p id="history-point"></p>
+          <dl id="history-summary" hidden></dl>
+          <output id="history-status" aria-live="polite"></output>
+        </section>
+      </div>
+    </div>
+  </dialog>
   <dialog id="device-controls" aria-labelledby="device-title">
     <div class="dialog-body">
       <header class="dialog-heading">
@@ -455,6 +494,7 @@
         <h2 id="energy-title">Consumo eléctrico</h2>
         <dl id="energy-readings"></dl>
         <button id="refresh-energy" class="quiet" type="button">Actualizar lecturas</button>
+        <div id="energy-history-slot"></div>
       </section>
       <output id="device-status" aria-live="polite"></output>
     </div>

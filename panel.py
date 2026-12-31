@@ -7,24 +7,27 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_interface
 import json
+import math
 import os
 from pathlib import Path
 import platform
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
-from threading import Lock
+from threading import Event, Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 import webbrowser
 from copy import deepcopy
 
-from integrations import CONNECTION_PROVIDERS, DRIVERS, connection_provider_id, miot, plugin_connection_id
-from integrations.lighting import color, setting_value, slider
+from integrations import CONNECTION_PROVIDERS, DRIVERS, connection_provider_id, miot, plugin_connection_id, programs
+from integrations.lighting import choice, color, setting_value, slider
 from integrations.outlet import plug_setting_value
 import voice
+from sensor_history import ENERGY_UNITS, PERIODS, SAMPLE_SECONDS, SensorHistory, energy_key, source_id
 
 
 ROOT = Path(__file__).resolve().parent
@@ -38,6 +41,7 @@ ASSETS = {
     "/upic.js": ("upic.js", "text/javascript"),
     "/voice-worklet.js": ("voice-worklet.js", "text/javascript"),
     "/touch-keyboard.js": ("touch-keyboard.js", "text/javascript"),
+    "/sensor-history.js": ("sensor-history.js", "text/javascript"),
     "/multimedia.css": ("multimedia.css", "text/css"),
     "/multimedia.js": ("multimedia.js", "text/javascript"),
     "/spotify": ("spotify.html", "text/html"),
@@ -123,7 +127,10 @@ class Panel:
         self.config_lock = Lock()
         self.connection_lock = Lock()
         self.discovery_lock = Lock()
+        self.program_picker_lock = Lock()
         self.voice_lock = Lock()
+        self.sensor_history = SensorHistory(config_dir / ".sensor-history.sqlite3")
+        self.history_wake = Event()
         self.devices = {device["id"]: device for device in config["devices"]}
         self.cameras = {camera["id"]: camera for camera in config.get("cameras", [])}
         self.connections = {item["id"]: item for item in config.get("integration_connections", [])}
@@ -170,6 +177,7 @@ class Panel:
             if self.active_requests:
                 raise BlockingIOError("Hay una operación en curso. Espera a que termine y vuelve a intentarlo.")
             self.demo = mode == "demo"
+            self.history_wake.set()
 
     def read_configuration(self):
         if self.switchable and not self.config_path.exists():
@@ -214,21 +222,41 @@ class Panel:
             controls = getattr(driver, f"{kind}_controls", None)
             if self.demo:
                 on = self.demo_power[key]
+                profile = device.get("demo_profile")
                 if kind == "plug":
-                    demo_meter = device.get("demo_meter") or device.get("driver") == "tapo"
+                    matter_meter = profile == "matter-meter" or (
+                        device.get("driver") == "matter" and device.get("entity") == "switch.enchufe_matter_demo"
+                    )
+                    tapo_meter = device.get("demo_meter") or (
+                        device.get("driver") == "tapo" and device.get("host") == "192.0.2.61"
+                    )
                     options = self.demo_plug_settings.setdefault(key, {
                         "auto_off": {"type": "toggle", "value": False},
                         "auto_off_minutes": {"type": "number", "value": 30, "min": 1, "max": 1440},
-                    } if demo_meter else {})
+                        "child_lock": {"type": "toggle", "value": False},
+                    } if tapo_meter else {})
                     if change:
                         options[change[0]]["value"] = plug_setting_value(options, change)
-                    metrics = {"power": 38.6 if on else 0, "today": 0.184, "month": 3.275} if demo_meter else {}
+                    metrics = {}
+                    if matter_meter:
+                        metrics = {"power": 24.7 if on else 0, "total": 1.284,
+                                   "voltage": 230.1, "current": 0.107 if on else 0, "frequency": 50}
+                    elif tapo_meter:
+                        metrics = {"power": 38.6 if on else 0, "today": 0.184, "month": 3.275}
                     return {"on": on, "controls": deepcopy(options), "metrics": metrics, "demo": True}
-                options = self.demo_light_settings.setdefault(key, {
-                    "brightness": slider(70, 1, 100),
-                    "temperature": slider(3000, 1700, 6500),
-                    "color": color(0xFFD19A),
-                } if callable(controls) else {})
+                tapo_color = profile == "tapo-color" or (
+                    device.get("driver") == "tapo" and device.get("host") == "192.0.2.62"
+                )
+                if key not in self.demo_light_settings:
+                    defaults = {}
+                    if tapo_color or callable(controls):
+                        defaults.update(brightness=slider(70, 1, 100), temperature=slider(3000, 1700, 6500),
+                                        color=color(0xFFD19A))
+                    if tapo_color:
+                        defaults.update(preset=choice("Lectura", ["Lectura", "Descanso"]),
+                                        effect=choice("Sin efecto", ["Sin efecto", "Cambio de color"]))
+                    self.demo_light_settings[key] = defaults
+                options = self.demo_light_settings[key]
                 if change:
                     value = setting_value(options, change)
                     options[change[0]]["value"] = f"#{value:06x}" if change[0] == "color" else value
@@ -700,10 +728,65 @@ class Panel:
             elif sensor.get("driver") == "json":
                 source = self.config_dir / sensor["file"]
                 value = json.loads(source.read_text(encoding="utf-8"))[sensor["key"]]
-            result["value"] = None if value is None else round(float(value), 1)
+            value = float(value) if value is not None else None
+            result["value"] = round(value, 1) if value is not None and math.isfinite(value) else None
         except Exception:
             result["value"] = None
         return result
+
+    def collect_sensor_history(self, stop):
+        while not stop.is_set():
+            self.history_wake.clear()
+            with self.mode_lock:
+                real = not self.demo
+                if real:
+                    self.active_requests += 1
+            if real:
+                try:
+                    sensors = self.sensors
+                    readings = self.pool.map(self.describe_sensor, sensors)
+                    samples = [
+                        ("sensor:" + source_id(sensor, index), result["unit"], result["value"])
+                        for index, (sensor, result) in enumerate(zip(sensors, readings))
+                    ]
+                    with self.config_lock:
+                        meters = [(key, device["kind"]) for key, device in self.devices.items()
+                                  if device["kind"] in getattr(DRIVERS.get(device.get("driver")), "METERING_KINDS", ())]
+                    for meter_readings in self.pool.map(self.read_meter_history, meters):
+                        samples.extend(meter_readings)
+                    self.sensor_history.record(samples)
+                except (OSError, sqlite3.Error) as error:
+                    print(f"Historial de sensores: {type(error).__name__}", flush=True)
+                finally:
+                    with self.mode_lock:
+                        self.active_requests -= 1
+            if not stop.is_set():
+                self.history_wake.wait(SAMPLE_SECONDS)
+
+    def sensor_series(self, key, period):
+        sensor = next((item for index, item in enumerate(self.sensors) if source_id(item, index) == key), None)
+        return self.sensor_history.get("sensor:" + key, sensor, period, self.demo) if sensor is not None else None
+
+    def read_meter_history(self, meter):
+        key, kind = meter
+        try:
+            state = self.device_controls(kind, key) or {}
+            return [(energy_key(key, name), ENERGY_UNITS[name], value)
+                    for name, value in state.get("metrics", {}).items() if name in ENERGY_UNITS]
+        except Exception:
+            # A device can be offline without invalidating the other readings.
+            return []
+
+    def energy_series(self, key, metric, period):
+        device = self.devices.get(key, {})
+        if device.get("kind") not in ("light", "plug"):
+            return None
+        sensor = {"unit": ENERGY_UNITS[metric]}
+        if self.demo:
+            values = dict((identifier, value) for identifier, _, value in self.read_meter_history((key, device["kind"])))
+            sensor["demo_value"] = values.get(energy_key(key, metric))
+        return self.sensor_history.get(energy_key(key, metric), sensor, period, self.demo,
+                                       cumulative=metric in ("total", "since_reboot"))
 
     def snapshot(self):
         sensors = [self.pool.submit(self.describe_sensor, sensor) for sensor in self.sensors]
@@ -811,6 +894,46 @@ class Panel:
         return {"system": True, "level": min(100, round(float(match[1]) * 100)),
                 "muted": "[MUTED]" in result}
 
+    def shortcut_programs(self):
+        path = self.config_dir / ".shortcut-programs.json"
+        try:
+            return path, json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return path, {}
+
+    def choose_shortcut_program(self):
+        if self.demo:
+            return {"program": programs.DEMO_PROGRAM, "demo": True}
+        if not self.program_picker_lock.acquire(blocking=False):
+            raise ValueError("Ya hay un selector abierto en el escritorio.")
+        try:
+            executable = programs.choose()
+            if executable is None:
+                return {"program": None}
+            file, known = self.shortcut_programs()
+            path = str(executable)
+            key = next((key for key, value in known.items() if path == value), None)
+            if key is None:
+                key = uuid4().hex
+                known[key] = path
+                self.write_configuration(known, file)
+            return {"program": {"id": key, "path": path}}
+        finally:
+            self.program_picker_lock.release()
+
+    def run_shortcut_program(self, key):
+        if not isinstance(key, str) or not re.fullmatch(r"(?:[a-f0-9]{32}|demo)", key):
+            raise ValueError("Elige primero un programa local.")
+        if self.demo:
+            return {"demo": True}
+        _, known = self.shortcut_programs()
+        if key not in known:
+            raise ValueError("Elige de nuevo el programa en este equipo.")
+        executable = programs.executable(known[key])
+        subprocess.Popen([str(executable)], cwd=executable.parent, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {"ok": True}
+
     def launch(self, app, url=None, fullscreen=True):
         commands = self.config.get("apps", {})
         if app == "wifi":
@@ -897,6 +1020,25 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/api/panel":
             return self.reply(200, self.panel.snapshot())
+        if path in ("/api/sensors/history", "/api/energy/history"):
+            params = parse_qs(urlsplit(self.path).query)
+            period = params.get("period", ["day"])[0]
+            key = params.get("id", [""])[0]
+            if period not in PERIODS:
+                return self.reply(400, {"error": "Selecciona un periodo de 24 horas o 7 días."})
+            try:
+                if path == "/api/energy/history":
+                    metric = params.get("metric", [""])[0]
+                    if metric not in ENERGY_UNITS:
+                        return self.reply(400, {"error": "Selecciona una lectura eléctrica."})
+                    result = self.panel.energy_series(key, metric, period)
+                else:
+                    result = self.panel.sensor_series(key, period)
+            except (OSError, sqlite3.Error):
+                return self.reply(503, {"error": "No se pudo leer el historial del sensor."})
+            if result is None:
+                return self.reply(404, {"error": "Sensor no disponible."})
+            return self.reply(200, result)
         if path == "/api/voice":
             try:
                 key, source = voice.stored_key(self.panel.config_dir)
@@ -993,8 +1135,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"on": on})
             if path in ("/api/light", "/api/plug"):
                 setting = data.get("setting")
-                allowed = (("brightness", "temperature", "color", "effect") if path == "/api/light"
-                           else ("auto_off", "auto_off_minutes", "led"))
+                allowed = (("brightness", "temperature", "color", "effect", "mode", "preset", "white", "flash")
+                           if path == "/api/light" else ("auto_off", "auto_off_minutes", "led", "child_lock", "power_restore"))
                 if setting not in allowed:
                     return self.reply(400, {"error": "Ajuste de dispositivo no válido."})
                 return self.reply_device_controls(path[5:], data.get("id"), (setting, data.get("value")))
@@ -1005,6 +1147,13 @@ class Handler(BaseHTTPRequestHandler):
                         or muted is not None and type(muted) is not bool):
                     return self.reply(400, {"error": "Volumen no válido."})
                 return self.reply(200, self.panel.volume(level, muted))
+            if path in ("/api/shortcuts/program/choose", "/api/shortcuts/program/run"):
+                try:
+                    result = (self.panel.choose_shortcut_program() if path.endswith("/choose")
+                              else self.panel.run_shortcut_program(data.get("id")))
+                    return self.reply(200, result)
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
             if path == "/api/launch" and data.get("app") == "amazon":
                 url = data.get("url", "https://music.amazon.es/")
                 if not isinstance(url, str) or not re.fullmatch(r"https://music\.amazon\.es/[^\s\\\x00-\x1f]*", url):
@@ -1149,7 +1298,7 @@ def main():
     browser_mode.add_argument("--open-browser", action="store_true", help="Abrir el panel en el navegador")
     browser_mode.add_argument("--kiosk", action="store_true", help="Abrir Chromium en modo quiosco con el perfil de Upic")
     browser_mode.add_argument("--kiosk-setup", action="store_true", help="Configurar el perfil y el micrófono en una ventana de Chromium")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=8080, help="Puerto HTTP local (predeterminado: 8080)")
     args = parser.parse_args()
     kiosk = args.kiosk or args.kiosk_setup
     if kiosk:
@@ -1169,6 +1318,9 @@ def main():
         url = "http://127.0.0.1" if port == 80 else f"http://127.0.0.1:{port}"
         print(f"kenoby&uppic: {url}", flush=True)
         kiosk_browser = None
+        stop_history = Event()
+        history_thread = Thread(target=panel.collect_sensor_history, args=(stop_history,), name="sensor-history")
+        history_thread.start()
         try:
             if kiosk:
                 kiosk_browser = subprocess.Popen(chromium_kiosk_command(browser, url, args.kiosk_setup))
@@ -1178,6 +1330,9 @@ def main():
         except KeyboardInterrupt:
             pass
         finally:
+            stop_history.set()
+            panel.history_wake.set()
+            history_thread.join()
             if kiosk_browser is not None and kiosk_browser.poll() is None:
                 kiosk_browser.terminate()
             panel.pool.shutdown()

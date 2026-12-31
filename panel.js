@@ -18,6 +18,7 @@ const shortcutTargets = {
   radio: ["Radio online", "radio"],
   local: ["Local y USB", "music"],
   web: ["Dirección web", "browser"],
+  program: ["Programa local", "device"],
 };
 let saved;
 try { saved = JSON.parse(localStorage.getItem(storageKey)); } catch {}
@@ -136,17 +137,25 @@ function visibleSensors() {
 
 function renderSensors() {
   const number = new Intl.NumberFormat("es", { maximumFractionDigits: 1 });
+  const active = document.activeElement?.closest("#sensors .sensor")?.dataset.id;
+  const focusSensor = id => [...$("sensors").children].find(control => control.dataset.id === id)?.focus({ preventScroll: true });
   $("sensors").replaceChildren(...visibleSensors().map(entry => {
     const sensor = sensorSources.get(entry.source);
-    const sensorBox = node("div", "sensor");
-    const reading = node("div");
-    reading.append(node("div", "sensor-label", entry.label || sensor?.label || "Sensor no disponible"),
-      node("div", "sensor-value",
-        sensor?.value == null ? "—" : `${number.format(sensor.value)} ${sensor.unit}`));
+    const label = entry.label || sensor?.label || "Sensor no disponible";
+    const value = sensor?.value == null ? "—" : `${number.format(sensor.value)} ${sensor.unit}`;
+    const sensorBox = button("", () => sensorHistory.openSensor(entry.source, sensor, label, () => focusSensor(entry.id)), "sensor");
+    sensorBox.disabled = !sensor;
+    sensorBox.dataset.id = entry.id;
+    sensorBox.setAttribute("aria-haspopup", "dialog");
+    sensorBox.setAttribute("aria-label", `Ver historial de ${label} · ${value}`);
+    const reading = node("span");
+    reading.append(node("span", "sensor-label", label), node("span", "sensor-value", value));
     sensorBox.append(icon(entry.icon || sensor?.icon || "device"), reading);
     return sensorBox;
   }));
   $("sensors").hidden = !$("sensors").children.length;
+  if (active) focusSensor(active);
+  if (typeof sensorHistory !== "undefined") sensorHistory.updateSensors(sensorSources);
 }
 
 function renderSensorSettings(id = "") {
@@ -285,6 +294,7 @@ const energyMetrics = {
   since_reboot: ["Consumo desde el reinicio", "kWh"],
   voltage: ["Tensión", "V"],
   current: ["Corriente", "A"],
+  frequency: ["Frecuencia", "Hz"],
 };
 
 function restoreCardFocus(id) {
@@ -301,10 +311,15 @@ function showDeviceControls(card) {
   const endpoint = light ? "/api/light" : "/api/plug";
   const noun = light ? "luz" : "enchufe";
   const path = endpoint + "?id=" + encodeURIComponent(card.id);
-  const labels = light ? { brightness: "Brillo", temperature: "Temperatura de color", color: "Color", effect: "Efecto" } :
-    { auto_off: "Apagado automático", auto_off_minutes: "Apagar tras (minutos)", led: "Indicador LED" };
+  const labels = light ? { brightness: "Brillo", temperature: "Temperatura de color", color: "Color", effect: "Efecto",
+    mode: "Modo", preset: "Ajuste predefinido", white: "Usar luz blanca", flash: "Parpadeo breve" } :
+    { auto_off: "Apagado automático", auto_off_minutes: "Apagar tras (minutos)", led: "Indicador LED",
+      child_lock: "Bloquear botón físico", power_restore: "Al volver la corriente" };
   let state;
   let busy = false;
+  let meterShown = false;
+  let meterPolling = false;
+  let updateVersion = 0;
   $("device-title").textContent = card.label;
   fields.replaceChildren();
   energy.hidden = true;
@@ -314,8 +329,32 @@ function showDeviceControls(card) {
   let open = true;
   dialog.addEventListener("close", () => {
     open = false;
-    restoreCardFocus(card.id);
+    clearInterval(meterTimer);
+    if (!dialog.open) {
+      sensorHistory.closeEnergy(card.id);
+      restoreCardFocus(card.id);
+    }
   }, { once: true });
+
+  const meterTimer = setInterval(async () => {
+    if (!meterShown || meterPolling || busy || document.hidden || pending.has(card.id)) return;
+    const version = updateVersion;
+    meterPolling = true;
+    try {
+      const current = await request(path);
+      if (open && version === updateVersion) {
+        state.metrics = current.metrics;
+        paintEnergy();
+      }
+    } catch {
+      if (open && version === updateVersion) {
+        state.metrics = {};
+        paintEnergy();
+      }
+    } finally {
+      meterPolling = false;
+    }
+  }, 8000);
 
   function setCardPower(on) {
     const saved = catalog.get(card.id);
@@ -331,6 +370,13 @@ function showDeviceControls(card) {
     fields.replaceChildren(power);
     for (const [setting, info] of Object.entries(state.controls)) {
       if (!labels[setting]) continue;
+      if (info.type === "action") {
+        const action = button(labels[setting], () => update({ setting, value: true }), "quiet");
+        action.id = card.kind + "-" + setting;
+        action.disabled = busy;
+        fields.append(action);
+        continue;
+      }
       const wrapper = node("div", "device-setting");
       const label = node("label", "", labels[setting]);
       const control = node(info.options ? "select" : "input");
@@ -339,8 +385,10 @@ function showDeviceControls(card) {
       control.disabled = busy;
       wrapper.append(label);
       if (info.options) {
-        control.append(new Option("Selecciona un efecto", "", false, false));
-        for (const option of info.options) control.append(new Option(option, option));
+        control.append(new Option("Selecciona una opción", "", false, false));
+        for (const option of info.options) {
+          control.append(new Option(info.option_labels?.[option] ?? option, option));
+        }
         control.value = info.value ?? "";
       } else if (setting === "color") {
         control.type = "color";
@@ -382,6 +430,12 @@ function showDeviceControls(card) {
       wrapper.append(control);
       fields.append(wrapper);
     }
+    paintEnergy();
+    if (focus) document.getElementById(focus)?.focus();
+  }
+
+  function paintEnergy() {
+    if (!open || !dialog.open || !state) return;
     const readings = [];
     for (const [key, [label, unit]] of Object.entries(energyMetrics)) {
       const value = state.metrics?.[key];
@@ -392,13 +446,19 @@ function showDeviceControls(card) {
       readings.push(row);
     }
     $("energy-readings").replaceChildren(...readings);
-    energy.hidden = readings.length === 0;
     refreshEnergy.disabled = busy;
-    if (focus) document.getElementById(focus)?.focus();
+    if (!meterShown && readings.length) {
+      meterShown = true;
+      energy.hidden = false;
+      sensorHistory.openEnergy(card, state.metrics);
+    } else if (meterShown) {
+      sensorHistory.updateEnergy(card.id, state.metrics ?? {});
+    }
   }
 
   async function update(change) {
     if (busy || pending.has(card.id)) return;
+    updateVersion++;
     busy = true;
     pending.add(card.id);
     for (const field of fields.querySelectorAll("button, input, select")) field.disabled = true;
@@ -673,18 +733,39 @@ function openSettings(section) {
   $("settings").showModal();
 }
 
+async function openShortcut(shortcut) {
+  const { app, url, program } = shortcut;
+  if (app === "web") {
+    const address = viewerURL(url);
+    if (!address) throw new Error("Introduce una dirección HTTP o HTTPS sin credenciales.");
+    window.open(address, "_blank", "noopener,noreferrer");
+    return "Enlace enviado al navegador.";
+  }
+  if (app === "program") {
+    const result = await request("/api/shortcuts/program/run", { id: program?.id });
+    return result.demo ? "Apertura simulada del programa." : "Programa iniciado.";
+  }
+  if (app === "multimedia" || multimedia.hasSource(app)) {
+    multimedia.open(app);
+    return "Aplicación abierta en Upic.";
+  }
+  if (panelMode === "demo") return "Apertura simulada de " + shortcutTargets[app][0] + ".";
+  await request("/api/launch", { app });
+  return "Aplicación iniciada.";
+}
+
 function renderShortcuts() {
-  function shortcutButton({ label, app, url }) {
-    const shortcut = button(label, () => {
+  function shortcutButton(item) {
+    const shortcut = button(item.label, async () => {
       setHomeMenu(false);
-      if (app === "web") {
-        const address = viewerURL(url);
-        if (address) window.open(address, "_blank", "noopener,noreferrer");
-      } else {
-        launch(app);
+      try {
+        const message = await openShortcut(item);
+        if (panelMode === "demo" && message.startsWith("Apertura simulada")) notify(message);
+      } catch (error) {
+        notify(error.message);
       }
     });
-    shortcut.prepend(icon(shortcutTargets[app][1]));
+    shortcut.prepend(icon(shortcutTargets[item.app]?.[1] ?? "device"));
     return shortcut;
   }
   $("home-shortcuts").replaceChildren(...shortcuts.map(shortcutButton));
@@ -703,21 +784,33 @@ function renderShortcuts() {
   dock.scrollLeft = scroll;
 }
 
+let shortcutProgram;
+let shortcutEditorVersion = 0;
+
 function updateShortcutDestination() {
-  const isWeb = $("shortcut-app").value === "web";
+  const type = $("shortcut-type").value;
+  const isWeb = type === "web";
+  $("shortcut-upic").hidden = type !== "app";
+  $("shortcut-app").disabled = type !== "app";
   $("shortcut-web").hidden = !isWeb;
   $("shortcut-url").required = isWeb;
   $("shortcut-url").disabled = !isWeb;
+  $("shortcut-program").hidden = type !== "program";
+  $("shortcut-path").value = shortcutProgram?.path ?? "";
 }
 
 function renderShortcutSettings(id = "") {
+  shortcutEditorVersion++;
   const shortcut = shortcuts.find(item => item.id === id);
   $("shortcut-select").replaceChildren(new Option("Nuevo acceso rápido", ""),
     ...shortcuts.map(item => new Option(item.label, item.id)));
   $("shortcut-select").value = id;
   $("shortcut-name").value = shortcut?.label ?? "";
-  $("shortcut-app").value = shortcut?.app ?? "ictest";
+  const type = ["web", "program"].includes(shortcut?.app) ? shortcut.app : "app";
+  $("shortcut-type").value = type;
+  $("shortcut-app").value = type === "app" ? shortcut?.app ?? "ictest" : "ictest";
   $("shortcut-url").value = shortcut?.url ?? "";
+  shortcutProgram = shortcut?.program;
   $("shortcut-in-dock").checked = Boolean(shortcut?.inDock);
   $("delete-shortcut").disabled = !shortcut;
   $("shortcut-message").textContent = "";
@@ -1473,21 +1566,80 @@ async function refreshSystemInfo() {
 }
 $("refresh-system").addEventListener("click", refreshSystemInfo);
 
-$("shortcut-app").replaceChildren(...Object.entries(shortcutTargets).map(([id, [label]]) =>
-  new Option(label, id)));
-$("shortcut-app").addEventListener("change", updateShortcutDestination);
+$("shortcut-app").replaceChildren(...Object.entries(shortcutTargets)
+  .filter(([id]) => !["web", "program"].includes(id)).map(([id, [label]]) => new Option(label, id)));
+$("shortcut-type").addEventListener("change", () => {
+  shortcutEditorVersion++;
+  $("shortcut-message").textContent = "";
+  updateShortcutDestination();
+});
 $("shortcut-select").addEventListener("change", event => renderShortcutSettings(event.target.value));
+function shortcutDraft() {
+  const type = $("shortcut-type").value;
+  if (type === "program") {
+    if (!shortcutProgram || (panelMode === "real" && shortcutProgram.id === "demo")) {
+      throw new Error("Elige un programa de este equipo con Examinar.");
+    }
+    return { app: "program", program: shortcutProgram };
+  }
+  if (type === "web") {
+    const url = viewerURL($("shortcut-url").value.trim());
+    if (!url) throw new Error("Introduce una dirección HTTP o HTTPS sin credenciales.");
+    return { app: "web", url };
+  }
+  return { app: $("shortcut-app").value };
+}
+
+$("shortcut-choose-program").addEventListener("click", async event => {
+  const control = event.currentTarget;
+  const version = shortcutEditorVersion;
+  const currentEditor = () => version === shortcutEditorVersion && settingsSection === "shortcut-settings" && $("settings").open;
+  control.disabled = true;
+  $("shortcut-message").textContent = panelMode === "demo" ? "Preparando ejemplo…" : "Selecciona un ejecutable en el escritorio.";
+  try {
+    const { program } = await request("/api/shortcuts/program/choose", {});
+    if (!currentEditor()) return;
+    if (program) {
+      shortcutProgram = program;
+      updateShortcutDestination();
+    }
+    $("shortcut-message").textContent = program ? "Programa seleccionado." : "Selección cancelada.";
+  } catch (error) {
+    if (currentEditor()) $("shortcut-message").textContent = error.message;
+  } finally {
+    control.disabled = false;
+  }
+});
+
+$("try-shortcut").addEventListener("click", async event => {
+  const control = event.currentTarget;
+  const version = shortcutEditorVersion;
+  const output = $("shortcut-message");
+  control.disabled = true;
+  output.textContent = "";
+  try {
+    const message = await openShortcut(shortcutDraft());
+    if (version === shortcutEditorVersion) output.textContent = message;
+  } catch (error) {
+    if (version === shortcutEditorVersion) output.textContent = error.message;
+  } finally {
+    control.disabled = false;
+  }
+});
+
 $("shortcut-form").addEventListener("submit", event => {
   event.preventDefault();
   const label = $("shortcut-name").value.trim();
-  const app = $("shortcut-app").value;
-  const url = app === "web" ? viewerURL($("shortcut-url").value.trim()) : "";
-  if (!label || (app === "web" && !url)) {
-    $("shortcut-message").textContent = "Indica un nombre y, para un enlace, una URL HTTP o HTTPS sin credenciales.";
+  let destination;
+  try {
+    if (!label) throw new Error("Introduce un nombre para el acceso.");
+    destination = shortcutDraft();
+  } catch (error) {
+    $("shortcut-message").textContent = error.message;
     return;
   }
   const selected = $("shortcut-select").value;
-  const shortcut = { id: selected || crypto.randomUUID(), label, app, url, inDock: $("shortcut-in-dock").checked };
+  const shortcut = { id: selected || crypto.randomUUID(), label, ...destination, inDock: $("shortcut-in-dock").checked };
   shortcuts = selected ? shortcuts.map(item => item.id === selected ? shortcut : item) :
     [...shortcuts, shortcut];
   persist();

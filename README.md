@@ -12,7 +12,7 @@ Requiere Python 3.10 o posterior. En Visual Studio con la carga de trabajo de Py
 python panel.py --demo --open-browser
 ```
 
-El panel empieza en http://127.0.0.1:8765. Para comprobar la pantalla de 7 pulgadas, fija 800 × 480 en la vista adaptable de las herramientas del navegador. La demo simula sensores, luces, enchufes, redes Wi-Fi y el apagado.
+El panel usa el puerto fijo 8080 y abre en http://127.0.0.1:8080. Para comprobar la pantalla de 7 pulgadas, fija 800 × 480 en la vista adaptable de las herramientas del navegador. La demo simula sensores, luces, enchufes, redes Wi-Fi y el apagado.
 
 En **Ajustes**, el botón **Modo Demo · Cambiar a Real** cambia todo el panel con la misma lista de equipos y los mismos espacios. **Demo** simula la búsqueda y las pruebas. **Real** busca en tu red y permite guardar conexiones. Los indicadores superiores abren **Wi-Fi y red** al tocarlos. En la Raspberry Pi muestran el estado de Wi-Fi y Ethernet según NetworkManager.
 
@@ -26,7 +26,7 @@ Toca el reloj para abrir **Alarmas** y **Calendario**. Puedes guardar alarmas de
 
 ## Control por voz con Upic
 
-1. Conecta un **micrófono USB** y abre el panel en Chromium desde `http://127.0.0.1:8765`. En **Inicio → Ajustes → Voz**, escribe la palabra de activación que quieras, por ejemplo «Upic», y pulsa Intro. Concede acceso al micrófono. Si hay varias entradas, selecciona la que quieras usar antes de calibrar.
+1. Conecta un **micrófono USB** y abre el panel en Chromium desde `http://127.0.0.1:8080`. En **Inicio → Ajustes → Voz**, escribe la palabra de activación que quieras, por ejemplo «Upic», y pulsa Intro. Concede acceso al micrófono. Si hay varias entradas, selecciona la que quieras usar antes de calibrar.
 2. En un lugar tranquilo, repite la palabra tres veces. Espera al aviso en pantalla entre repeticiones. **Probar** comprueba la detección en el navegador sin ejecutar órdenes. Pulsa **Terminar prueba** al acabar. Puedes calibrar y probar sin conexión y sin clave.
 3. En **Ajustes → Voz → Clave de la API de OpenAI**, introduce tu clave y pulsa **Guardar clave**. El servidor la guarda en `.integration-credentials/openai-key` junto a la configuración local. Si el proceso tiene `OPENAI_API_KEY`, esa variable tiene prioridad. Marca **Activar órdenes** junto a la palabra elegida. Al volver a calibrar o probar tendrás que marcarla de nuevo.
 4. Di la palabra elegida, haz una pausa y espera a ver **«Te escucho»**. Tienes cinco segundos para empezar a hablar. Di una sola orden de hasta ocho segundos. El panel muestra la respuesta y la lee en voz alta si el navegador dispone de síntesis de voz. Repite la palabra de activación para cada orden nueva.
@@ -56,6 +56,18 @@ El instalador registra el arranque en el escritorio y muestra el comando para ab
 
 Cierra la configuración inicial y reinicia. Upic abre Chromium en pantalla completa con el mismo perfil y recupera la escucha sin pulsar la pantalla. Comprueba que el indicador de voz muestre **Esperando** y que se apague al desconectar el micrófono. Si usas un puerto distinto, pasa `--port` al instalador desde el principio. Chromium guarda el permiso y la calibración por dirección y puerto. El perfil del quiosco es independiente del navegador de uso general.
 
+## Accesos rápidos
+
+En **Ajustes → Accesos rápidos**, elige una aplicación de Upic, escribe la URL de una página web o pulsa **Examinar…** para elegir un ejecutable del equipo que sirve el panel. **Probar** abre el destino sin guardar el acceso. Marca **Mostrar también en la barra inferior** si quieres verlo allí además de en Inicio.
+
+El selector de ejecutables usa el escritorio del equipo. En la Pi necesita un entorno gráfico y el paquete `python3-tk`. La demo ofrece un programa de ejemplo y simula su apertura.
+
+## Historial de sensores y consumo
+
+Toca una lectura de la cabecera para abrir su gráfica. En las fichas de luces y enchufes con medidor puedes elegir qué lectura eléctrica graficar. **24 horas** y **7 días** cambian el periodo en la misma gráfica. La ficha consulta la lectura actual aproximadamente cada 8 segundos mientras está abierta.
+
+En modo Real, Upic guarda las lecturas cada 5 minutos mientras el servidor está activo, aunque el navegador esté cerrado. Conserva 8 días en la base de datos local junto a la configuración. La gráfica semanal agrupa las muestras en medias de 30 minutos. La demo genera datos simulados sin añadirlos al historial real.
+
 ## Multimedia
 
 Pulsa **Multimedia** junto a los espacios. En **Ajustes → Espacios y tarjetas** puedes añadir una tarjeta para cada fuente. También puedes crear accesos rápidos desde Inicio. Los accesos anteriores de YouTube y Spotify abren ahora su sección del panel.
@@ -75,7 +87,7 @@ La flecha de Multimedia vuelve a la fuente desde un reproductor integrado y al p
 En **Multimedia → Spotify** puedes seguir usando el reproductor por enlace sin configurar nada. **Usar Spotify Premium** abre un reproductor exclusivo para Spotify en la misma pestaña. Al entrar se detiene el audio anterior y se vacía la cola de archivos locales. El reproductor está pensado para uso personal. Consulta las [condiciones de Spotify para desarrolladores](https://developer.spotify.com/personal/documentation/policy).
 
 1. Con tu cuenta Premium, crea una app personal en el [Dashboard de Spotify](https://developer.spotify.com/dashboard). El reproductor utiliza Web API y Web Playback SDK.
-2. En **Redirect URIs**, guarda la dirección que muestra el panel. Por defecto es `http://127.0.0.1:8765/spotify/callback`. Si cambias el puerto, copia la dirección que aparece en pantalla. Spotify exige la IP explícita para la redirección local.
+2. En **Redirect URIs**, guarda la dirección que muestra el panel. Por defecto es `http://127.0.0.1:8080/spotify/callback`. Si cambias el puerto, copia la dirección que aparece en pantalla. Spotify exige la IP explícita para la redirección local.
 3. Copia el **Client ID** público de la app en el panel y pulsa **Conectar con Spotify**. La contraseña se introduce únicamente en Spotify. No pegues el Client Secret ni tokens. Para conectar otra cuenta, autorízala en **User Management** de la app.
 4. Toca una lista, pega un enlace de canción, artista, álbum o lista, o selecciona **Kenoby & Uppic** en Spotify Connect. Puedes pausar, cambiar de pista y ajustar el volumen de Spotify. Si el navegador no admite contenido protegido, revisa Widevine o utiliza el reproductor web de Spotify.
 
@@ -113,3 +125,5 @@ Los plugins de integración se registran en `integrations/__init__.py`. Cada mó
 
 - **Tapo directo.** Instala `python-kasa` en el entorno de Python del panel. Guarda la cuenta TP-Link una vez en **Ajustes → Integraciones**, o introdúcela al dar de alta un equipo. Tras buscar y seleccionar una luz o un enchufe Tapo en **Dispositivos**, elige la conexión guardada. La compatibilidad depende del modelo y del firmware.
 - **Matter sin cuenta TP-Link.** Empareja el equipo con la [integración Matter de Home Assistant](https://www.home-assistant.io/integrations/matter/) con su código QR o numérico. Guarda la URL y un [token de acceso de Home Assistant](https://developers.home-assistant.io/docs/api/rest/) en **Ajustes → Integraciones**. En **Dispositivos**, elige Matter en el alta manual, selecciona esa conexión, pulsa **Buscar en Home Assistant** y selecciona la entidad. La misma conexión sirve para varias luces y enchufes.
+
+Al tocar la tarjeta se abre la ficha del equipo. Las funciones dependen de lo que expone el modelo a través de su conexión. En Matter, Upic consulta los sensores de potencia, energía acumulada, tensión, corriente y frecuencia de la misma integración. Las fichas muestran lecturas cuando el sensor se puede asociar al equipo y su unidad está identificada. Una regleta con varias salidas que comparten medidor requiere una asociación por toma para atribuir su consumo.

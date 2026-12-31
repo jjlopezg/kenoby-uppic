@@ -15,6 +15,7 @@
   <ItemGroup>
     <Compile Include="panel.py" />
     <Compile Include="voice.py" />
+    <Compile Include="sensor_history.py" />
     <Compile Include="integrations\__init__.py" />
     <Compile Include="integrations\yeelight.py" />
     <Compile Include="integrations\miot.py" />
@@ -24,6 +25,7 @@
     <Compile Include="integrations\home_assistant.py" />
     <Compile Include="integrations\lighting.py" />
     <Compile Include="integrations\outlet.py" />
+    <Compile Include="integrations\programs.py" />
     <Content Include="index.html" />
     <Content Include="panel.css" />
     <Content Include="panel.js" />
@@ -32,6 +34,7 @@
     <Content Include="voice-worklet.js" />
     <Content Include="voice.js" />
     <Content Include="touch-keyboard.js" />
+    <Content Include="sensor-history.js" />
     <Content Include="multimedia.js" />
     <Content Include="multimedia.css" />
     <Content Include="spotify.html" />
@@ -51,6 +54,7 @@
   </ItemGroup>
   <ItemGroup>
     <Folder Include="integrations\" />
+    <Folder Include="raspberrypi\" />
     <Folder Include="tests\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />

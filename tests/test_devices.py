@@ -1,11 +1,12 @@
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from integrations import miot, tapo
+from integrations import miot, programs, tapo
 from panel import Handler, Panel, ROOT
 
 
@@ -47,6 +48,31 @@ class SavedDevicesTests(unittest.TestCase):
             "addresses": ["192.0.2.21", "2001:db8::21"],
         }])
         self.assertEqual(status["interfaces"]["ethernet"][0]["addresses"], [])
+
+    def test_shortcut_program_runs_only_a_selection_registered_on_this_host(self):
+        executable = Path(sys.executable).resolve()
+        panel = self.panel(demo=False)
+        with patch.object(programs, "choose", return_value=executable):
+            selection = panel.choose_shortcut_program()["program"]
+            self.assertEqual(panel.choose_shortcut_program()["program"], selection)
+        self.assertEqual(selection["path"], str(executable))
+        with patch("panel.subprocess.Popen") as launch:
+            with self.assertRaises(ValueError):
+                panel.run_shortcut_program(str(executable))
+            with self.assertRaises(ValueError):
+                panel.run_shortcut_program("demo")
+            launch.assert_not_called()
+            self.assertEqual(self.panel(demo=False).run_shortcut_program(selection["id"]), {"ok": True})
+            self.assertEqual(launch.call_args.args[0], [str(executable)])
+
+    def test_shortcut_program_demo_does_not_open_desktop_or_persist_selection(self):
+        panel = self.panel(demo=True)
+        with patch.object(programs, "choose") as choose, patch("panel.subprocess.Popen") as launch:
+            selection = panel.choose_shortcut_program()["program"]
+            self.assertEqual(panel.run_shortcut_program(selection["id"]), {"demo": True})
+            choose.assert_not_called()
+            launch.assert_not_called()
+        self.assertFalse((self.path.parent / ".shortcut-programs.json").exists())
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
