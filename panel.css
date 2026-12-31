@@ -167,6 +167,8 @@ dialog::backdrop { background: #020711b8; }
 .settings-actions { display: flex; align-items: center; gap: 7px; }
 #settings .settings-icon-button { display: grid; place-items: center; flex: none; width: 42px; height: 42px; padding: 8px; }
 #settings-menu { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.panel-mode-settings { flex-wrap: wrap; margin-top: 12px; }
+.panel-mode-settings output:empty { display: none; }
 #settings-menu button { display: grid; justify-items: center; align-content: center; gap: 8px; min-height: 92px;
   padding: 8px; border: 1px solid #314963; border-radius: 12px; background: #182d46; font-size: 14px; font-weight: 650; }
 #settings-menu button:hover { background: #233d59; }
@@ -204,6 +206,12 @@ output { color: #bbd5ee; font-size: 13px; }
 .integration-devices li { justify-content: space-between; flex-wrap: wrap; }
 .integration .field-row { flex-wrap: wrap; }
 #device-find .field-row, #integration-settings .field-row { flex-wrap: wrap; }
+.device-add-option { display: grid; justify-items: start; gap: 8px; padding: 12px;
+  margin: 0 0 10px; border: 1px solid #304661; border-radius: 8px; }
+.device-add-option h3, .device-add-option p, .device-add-option ul { margin: 0; }
+.device-add-option h3 { font-size: 15px; }
+.device-add-option select, .device-add-option ul { width: 100%; min-width: 0; }
+.device-add-option output:empty { display: none; }
 #device-settings h2, #integration-settings h2 { margin: 0 0 10px; font-size: 17px; }
 .integration-devices:empty { display: none; }
 .device-list { display: grid; gap: 7px; padding: 0; margin: 12px 0 0; list-style: none; }
@@ -221,6 +229,10 @@ output { color: #bbd5ee; font-size: 13px; }
 #device-connect details { padding: 8px; border: 1px solid #304661; border-radius: 8px; }
 #device-connect details .camera-settings { margin: 8px 0 0; }
 .integration-field { display: grid; gap: 5px; }
+.integration-hint { color: var(--muted); line-height: 1.4; }
+.integration-field > button { justify-self: start; }
+.integration-field > .integration-devices { margin: 0; }
+.integration-field > output:empty { display: none; }
 #device-connect .field-row, #connection-editor .field-row { flex-wrap: wrap; }
 #system-info { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 8px 12px; margin: 0; }
 #system-info dt { color: var(--muted); }

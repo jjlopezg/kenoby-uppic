@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es">
+<html lang="es" data-panel-mode="">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -217,6 +217,10 @@
             aria-label="Cerrar Ajustes" title="Cerrar Ajustes"></button></form>
         </div>
       </header>
+      <div id="panel-mode-settings" class="field-row panel-mode-settings" hidden>
+        <button id="panel-mode-toggle" class="quiet" type="button"></button>
+        <output id="panel-mode-message" aria-live="polite"></output>
+      </div>
       <nav id="settings-menu" aria-label="Secciones de ajustes">
         <button type="button" data-section="wifi-settings" aria-controls="wifi-settings">
           <span class="settings-icon" data-tint="blue" data-icon="wifi"></span><span>Wi-Fi y red</span>
@@ -333,23 +337,28 @@
           <ul id="managed-devices" class="device-list" role="list"></ul>
         </div>
         <div id="device-find" hidden>
-          <h2 tabindex="-1" id="device-find-title">Buscar dispositivo</h2>
-          <div class="field-row">
-            <button type="button" id="discover-devices">Buscar en la red</button>
-          </div>
-          <output id="discovery-status" aria-live="polite"></output>
-          <ul id="discovered-devices" class="integration-devices" hidden></ul>
-          <div class="field-row">
-            <label for="manual-device-plugin">Configurar manualmente</label>
-            <select id="manual-device-plugin"></select>
-            <button type="button" id="connect-manual-device">Continuar</button>
-          </div>
+          <h2 tabindex="-1" id="device-find-title">Añadir dispositivo</h2>
+          <section class="device-add-option" aria-labelledby="device-discovery-heading">
+            <h3 id="device-discovery-heading">Detectar un equipo</h3>
+            <p>Enciende el equipo y conéctalo a la misma red que Upic.</p>
+            <button type="button" id="discover-devices" disabled>Buscar en la red</button>
+            <output id="discovery-status" aria-live="polite"></output>
+            <ul id="discovered-devices" class="integration-devices" hidden></ul>
+          </section>
+          <form id="manual-device-form" class="device-add-option" aria-labelledby="device-manual-heading">
+            <h3 id="device-manual-heading">Configurar manualmente</h3>
+            <label for="manual-device-plugin">Marca o método de conexión</label>
+            <select id="manual-device-plugin" required>
+              <option value="">Selecciona cómo conectar el equipo</option>
+            </select>
+            <button type="submit">Continuar</button>
+          </form>
         </div>
         <div id="device-connect" hidden></div>
         <output id="device-message" aria-live="polite"></output>
       </section>
       <section class="settings-section" id="integration-settings" aria-label="Integraciones" hidden>
-        <p>Guarda conexiones reutilizables. Home Assistant puede servir a Matter y Xiaomi Home. Tapo y go2rtc tienen sus propias conexiones.</p>
+        <p>Guarda aquí las conexiones que puedes reutilizar en varios equipos. Para añadir un equipo, abre Dispositivos.</p>
         <div class="field-row">
           <label for="connection-plugin">Nueva conexión</label>
           <select id="connection-plugin"></select>

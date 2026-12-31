@@ -76,12 +76,15 @@ def default_browser():
 
 
 class Panel:
-    def __init__(self, config, config_dir, demo, allow_shutdown=False, config_path=None):
+    def __init__(self, config, config_dir, demo, allow_shutdown=False, config_path=None, *, switchable=False):
         self.config = config
         self.config_dir = config_dir
         self.demo = demo
         self.allow_shutdown = allow_shutdown
         self.config_path = config_path
+        self.switchable = switchable
+        self.mode_lock = Lock()
+        self.active_requests = 0
         self.config_lock = Lock()
         self.connection_lock = Lock()
         self.discovery_lock = Lock()
@@ -89,7 +92,7 @@ class Panel:
         self.devices = {device["id"]: device for device in config["devices"]}
         self.cameras = {camera["id"]: camera for camera in config.get("cameras", [])}
         self.connections = {item["id"]: item for item in config.get("integration_connections", [])}
-        self.demo_file = config_dir / ".demo-integrations.json" if demo and config_path else None
+        self.demo_file = config_dir / ".demo-integrations.json" if demo and config_path and not switchable else None
         if self.demo_file and self.demo_file.is_file():
             saved = json.loads(self.demo_file.read_text(encoding="utf-8"))
             self.devices.update((item["id"], item) for item in saved.get("devices", []))
@@ -106,13 +109,40 @@ class Panel:
                     for space in config["spaces"]
                 ]}
             self.connections.update((item["id"], item) for item in saved.get("integration_connections", []))
-        self.sensors = [sensor for sensor in config["sensors"]
-                        if demo or not sensor.get("demo_only")]
         self.demo_power = {key: bool(device.get("demo_on"))
                            for key, device in self.devices.items()}
         self.demo_light_settings = {}
         self.device_locks = {key: Lock() for key in self.devices}
         self.pool = ThreadPoolExecutor(max_workers=8)
+
+    @property
+    def sensors(self):
+        return [sensor for sensor in self.config["sensors"] if self.demo or not sensor.get("demo_only")]
+
+    @property
+    def mode(self):
+        return "demo" if self.demo else "real"
+
+    def change_mode(self, mode, previous):
+        with self.mode_lock:
+            if not self.switchable or mode not in ("demo", "real"):
+                raise ValueError("Selecciona Demo o Real.")
+            if previous != self.mode:
+                raise BlockingIOError("El modo ya ha cambiado. Recarga el panel.")
+            if self.mode == mode:
+                return
+            if self.active_requests:
+                raise BlockingIOError("Hay una operación en curso. Espera a que termine y vuelve a intentarlo.")
+            self.demo = mode == "demo"
+
+    def read_configuration(self):
+        if self.switchable and not self.config_path.exists():
+            return deepcopy(self.config)
+        return json.loads(self.config_path.read_text(encoding="utf-8-sig"))
+
+    def require_real_connection(self):
+        if self.switchable and self.demo:
+            raise ValueError("Cambia a modo Real para guardar una conexión de tu red.")
 
     def power(self, key, on=None):
         lock = self.device_locks.get(key)
@@ -250,6 +280,7 @@ class Panel:
                 **(connection["secrets"] or {})}
 
     def save_connection(self, data):
+        self.require_real_connection()
         provider_id, label = data.get("provider", data.get("plugin")), data.get("label")
         provider_id = connection_provider_id(provider_id) if isinstance(provider_id, str) else None
         provider = CONNECTION_PROVIDERS.get(provider_id)
@@ -272,7 +303,7 @@ class Panel:
             if self.demo:
                 self.save_demo("integration_connections", item)
             else:
-                config = json.loads(self.config_path.read_text(encoding="utf-8-sig"))
+                config = self.read_configuration()
                 changed = any(data.get(field["id"]) for field in provider.CONNECTION_FIELDS if secret_field(field))
                 parser = getattr(provider, "credentials", None)
                 secrets = parser(data) if callable(parser) and (changed or not existing) else None
@@ -315,7 +346,14 @@ class Panel:
             on = plugin.power(device, secrets=secrets)
         return {"on": on, "demo": False}
 
-    def discover_integrations(self):
+    def discover_integrations(self, plugin_id=None):
+        if plugin_id is None:
+            plugins = DRIVERS.values()
+        else:
+            plugin = DRIVERS.get(plugin_id) if isinstance(plugin_id, str) else None
+            if not callable(getattr(plugin, "discover", None)):
+                raise ValueError("El método de conexión seleccionado no ofrece búsqueda en la red.")
+            plugins = (plugin,)
         if not self.discovery_lock.acquire(blocking=False):
             raise BlockingIOError("Ya hay una búsqueda de dispositivos en curso.")
         try:
@@ -323,13 +361,13 @@ class Panel:
                 configured = {(item.get("driver"), item.get("host"))
                               for item in self.devices.values()}
             found, unavailable = [], []
-            for plugin in DRIVERS.values():
+            for plugin in plugins:
                 discover = getattr(plugin, "discover", None)
                 if not callable(discover):
                     continue
                 try:
                     for device in discover(self.demo):
-                        if (plugin.ID, device["host"]) not in configured:
+                        if plugin_id is not None or (plugin.ID, device["host"]) not in configured:
                             found.append({**device, "plugin": plugin.ID, "pluginLabel": plugin.LABEL})
                 except OSError:
                     unavailable.append(plugin.LABEL)
@@ -338,6 +376,7 @@ class Panel:
             self.discovery_lock.release()
 
     def add_integration_device(self, data):
+        self.require_real_connection()
         plugin_id, label = data.get("plugin"), data.get("label")
         if not isinstance(plugin_id, str) or plugin_id not in DRIVERS:
             raise ValueError("Selecciona una integración instalada.")
@@ -367,7 +406,7 @@ class Panel:
             ):
                 raise ValueError("Ya hay un dispositivo de esta integración con esa dirección.")
             if not self.demo:
-                config = json.loads(self.config_path.read_text(encoding="utf-8-sig"))
+                config = self.read_configuration()
                 if any(item["id"] != key and item.get("driver") == plugin_id
                        and fingerprint and identity(item) == fingerprint
                        for item in config["devices"]):
@@ -418,19 +457,23 @@ class Panel:
                 raise ValueError("Dispositivo no disponible.")
             if not remove:
                 updated = {**item, "label": label.strip()}
-                if self.demo:
+                if self.demo and not self.switchable:
                     self.save_demo(section, updated)
                 elif self.config_path:
-                    config = json.loads(self.config_path.read_text(encoding="utf-8-sig"))
+                    config = self.read_configuration()
                     self.write_item(config, self.config_path, section, updated)
                 items[item_id] = updated
                 return
 
-            path = self.demo_file if self.demo else self.config_path
+            legacy_demo = self.demo and not self.switchable
+            path = self.demo_file if legacy_demo else self.config_path
             if path:
-                config = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
+                if legacy_demo:
+                    config = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
+                else:
+                    config = self.read_configuration()
                 config[section] = [entry for entry in config.get(section, []) if entry["id"] != item_id]
-                if self.demo:
+                if legacy_demo:
                     config.setdefault("removed_devices", []).append(key)
                 for space in config.get("spaces") or []:
                     space["cards"] = [card for card in space["cards"] if card != key]
@@ -711,7 +754,28 @@ class Handler(BaseHTTPRequestHandler):
         host = f"127.0.0.1:{self.server.server_port}"
         return self.headers.get("Host") in (host, f"localhost:{self.server.server_port}")
 
+    def run_in_current_mode(self, action):
+        if not self.panel.switchable or not self.local_request():
+            return action()
+        with self.panel.mode_lock:
+            previous = self.headers.get("X-Upic-Mode")
+            stale = previous is not None and previous != self.panel.mode
+            if not stale:
+                self.panel.active_requests += 1
+        if stale:
+            return self.reply(409, {"error": "El modo ha cambiado. Recarga el panel.", "modeChanged": True})
+        try:
+            return action()
+        finally:
+            with self.panel.mode_lock:
+                self.panel.active_requests -= 1
+
     def do_GET(self):
+        if urlsplit(self.path).path.startswith("/api/"):
+            return self.run_in_current_mode(self.get)
+        return self.get()
+
+    def get(self):
         if not self.local_request():
             return self.reply(403, {"error": "Acceso local únicamente"})
         path = urlsplit(self.path).path
@@ -758,9 +822,18 @@ class Handler(BaseHTTPRequestHandler):
         if path not in ASSETS:
             return self.reply(404, {"error": "Página no encontrada"})
         filename, mime = ASSETS[path]
-        self.respond(200, (ROOT / filename).read_bytes(), mime)
+        contents = (ROOT / filename).read_bytes()
+        if path == "/" and self.panel.switchable:
+            contents = contents.replace(b'data-panel-mode=""',
+                                        f'data-panel-mode="{self.panel.mode}"'.encode("ascii"), 1)
+        self.respond(200, contents, mime)
 
     def do_POST(self):
+        if urlsplit(self.path).path == "/api/panel-mode":
+            return self.post()
+        return self.run_in_current_mode(self.post)
+
+    def post(self):
         if (not self.local_request()
                 or self.headers.get("Origin") != f"http://{self.headers.get('Host')}"):
             return self.reply(403, {"error": "Solo se admiten órdenes desde este panel"})
@@ -777,6 +850,15 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError):
             return self.reply(400, {"error": "Solicitud no válida"})
         try:
+            if path == "/api/panel-mode":
+                try:
+                    self.panel.change_mode(data.get("mode"), self.headers.get("X-Upic-Mode"))
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
+                except BlockingIOError as error:
+                    return self.reply(409, {"error": str(error),
+                                            "modeChanged": self.headers.get("X-Upic-Mode") != self.panel.mode})
+                return self.reply(200, {"mode": data["mode"]})
             if path == "/api/voice/key":
                 try:
                     voice.save_key(self.panel.config_dir, data.get("key"))
@@ -851,7 +933,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": str(error)})
             if path == "/api/integrations/discover":
                 try:
-                    return self.reply(200, self.panel.discover_integrations())
+                    return self.reply(200, self.panel.discover_integrations(data.get("plugin")))
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
                 except BlockingIOError as error:
                     return self.reply(409, {"error": str(error)})
             if path == "/api/integrations/identify":
@@ -945,11 +1029,12 @@ def main():
     parser.add_argument("--open-browser", action="store_true", help="Abrir el panel en el navegador")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
-    has_config = args.config.is_file()
-    config_path = (args.config if has_config else ROOT / "config.example.json").resolve()
-    config = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    config_path = args.config.resolve()
+    has_config = config_path.is_file()
+    source = config_path if has_config else ROOT / "config.example.json"
+    config = json.loads(source.read_text(encoding="utf-8-sig"))
     panel = Panel(config, config_path.parent, args.demo or not has_config,
-                  args.allow_shutdown, config_path)
+                  args.allow_shutdown, config_path, switchable=True)
     with ThreadingHTTPServer(("127.0.0.1", args.port), partial(Handler, panel=panel)) as server:
         url = f"http://127.0.0.1:{server.server_port}"
         print(f"kenoby&uppic: {url}", flush=True)

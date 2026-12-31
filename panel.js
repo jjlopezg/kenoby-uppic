@@ -1,6 +1,7 @@
 "use strict";
 
 const $ = id => document.getElementById(id);
+const panelMode = document.documentElement.dataset.panelMode;
 const storageKey = "kenoby-uppic-layout-v1";
 const small = matchMedia("(max-width: 600px)");
 const catalog = new Map();
@@ -70,8 +71,22 @@ function notify(message) {
   toastTimer = setTimeout(() => { $("message").textContent = ""; }, 4200);
 }
 
+async function panelFetch(path, options = {}) {
+  const headers = new Headers(options.headers);
+  if (panelMode) headers.set("X-Upic-Mode", panelMode);
+  const response = await fetch(path, { ...options, headers });
+  if (response.status === 409) {
+    const result = await response.clone().json().catch(() => null);
+    if (result?.modeChanged) {
+      location.reload();
+      throw new Error(result.error);
+    }
+  }
+  return response;
+}
+
 async function request(path, data) {
-  const res = await fetch(path, data === undefined ? undefined : {
+  const res = await panelFetch(path, data === undefined ? undefined : {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
@@ -195,7 +210,9 @@ function showCamera(camera) {
   const view = $("camera-view");
   $("camera-title").textContent = camera.label;
   const url = viewerURL(camera.viewer);
-  if (url) {
+  if (panelMode === "demo") {
+    view.replaceChildren(node("p", "", "Visor simulado. Cambia a modo Real para ver la cámara."));
+  } else if (url) {
     const frame = node("iframe", "camera-frame");
     frame.title = camera.label;
     frame.allow = "autoplay; fullscreen";
@@ -502,6 +519,7 @@ function showSettingsSection(id) {
   }
   const dialog = $("settings");
   $("settings-menu").hidden = Boolean(selected);
+  $("panel-mode-settings").hidden = Boolean(selected) || !panelMode;
   setSettingsBack();
   $("settings-title").textContent = selected ? selected.textContent.trim() : "Ajustes";
   dialog.scrollTop = 0;
@@ -520,6 +538,22 @@ function showSettingsSection(id) {
 
 for (const tab of settingsButtons) {
   tab.addEventListener("click", () => showSettingsSection(tab.dataset.section));
+}
+if (panelMode) {
+  const toggle = $("panel-mode-toggle");
+  const nextMode = panelMode === "demo" ? "real" : "demo";
+  toggle.textContent = panelMode === "demo" ? "Modo Demo · Cambiar a Real" : "Modo Real · Cambiar a Demo";
+  toggle.addEventListener("click", async () => {
+    toggle.disabled = true;
+    $("panel-mode-message").textContent = "";
+    try {
+      await request("/api/panel-mode", { mode: nextMode });
+      location.reload();
+    } catch (error) {
+      $("panel-mode-message").textContent = error.message;
+      toggle.disabled = false;
+    }
+  });
 }
 $("settings-back").addEventListener("click", () => {
   if (settingsSubpageBack) settingsSubpageBack();
@@ -623,11 +657,28 @@ function appendIntegrationField(form, field, prefix, value = "") {
     if (field.type === "password") {
       control.autocomplete = "new-password";
       if (field.length) control.minLength = control.maxLength = field.length;
+      if (field.pattern) control.pattern = field.pattern;
     }
   }
   if (value !== "") control.value = value;
   const wrapper = node("div", "integration-field");
   wrapper.append(caption, control);
+  if (field.hint) {
+    const hint = node("small", "integration-hint", field.hint);
+    hint.id = control.id + "-hint";
+    control.setAttribute("aria-describedby", hint.id);
+    wrapper.append(hint);
+  }
+  if (field.guidance) {
+    const help = node("details");
+    help.append(node("summary", "", field.guidance.label), node("p", "", field.guidance.text));
+    const link = node("a", "", field.guidance.link.label);
+    link.href = field.guidance.link.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    help.append(link);
+    wrapper.append(help);
+  }
   form.append(wrapper);
   return { wrapper, control };
 }
@@ -646,7 +697,7 @@ function showDeviceStep(step, editing = false) {
         $("add-device").focus();
       });
     } else {
-      setSettingsBack("Volver a buscar dispositivos", () => {
+      setSettingsBack("Volver a Añadir dispositivo", () => {
         showDeviceStep("find");
         $("device-find-title").focus();
       });
@@ -667,10 +718,48 @@ async function testSavedDevice(device, control, result) {
   }
 }
 
+function addHostDiscovery(plugin, host) {
+  const results = node("ul", "integration-devices");
+  const status = node("output");
+  status.setAttribute("aria-live", "polite");
+  const find = button("Buscar IP en la red", async () => {
+    find.disabled = true;
+    results.replaceChildren();
+    status.textContent = "Buscando equipos compatibles…";
+    try {
+      const { devices, unavailable } = await request("/api/integrations/discover", { plugin: plugin.id });
+      for (const device of devices) {
+        const row = node("li", "field-row");
+        const select = button("Usar esta IP", () => {
+          if (host.control.value !== device.host) {
+            host.control.value = device.host;
+            host.control.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          status.textContent = "IP seleccionada: " + device.host + ". Introduce su token y pulsa Consultar modelo.";
+          results.replaceChildren();
+          host.control.focus();
+        }, "quiet");
+        select.setAttribute("aria-label", "Usar IP " + device.host);
+        row.append(node("span", "", [device.host, device.model].filter(Boolean).join(" · ")), select);
+        results.append(row);
+      }
+      status.textContent = unavailable.length ? "La búsqueda de este protocolo no está disponible en este equipo." :
+        devices.length ? "Elige la IP del equipo que quieres configurar." :
+          "Sin respuestas. Comprueba que el equipo esté encendido y en la misma red, o introduce su IP.";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      find.disabled = false;
+    }
+  }, "quiet");
+  host.wrapper.append(find, results, status);
+}
+
 function connectDevice(plugin, device = {}, editing = false, goBack) {
   const { demo, connections } = integrationState;
   const camera = plugin.kind === "camera";
   const requireTest = !editing || device.replacementDriver === plugin.id;
+  const demoNotice = panelMode === "demo" ? "Cambia a modo Real para guardar la conexión." : "";
   showDeviceStep("connect", editing);
   if (goBack) setSettingsBack("Volver a la ficha del dispositivo", goBack);
   const section = $("device-connect");
@@ -678,8 +767,8 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
   const form = node("form", "camera-settings");
   const name = appendIntegrationField(form, { id: "label", label: camera ? "Nombre de la cámara" : "Nombre del dispositivo", maxLength: 45 },
     "connect", device.label ?? "").control;
-  if (plugin.help) section.append(heading, node("p", "", plugin.help));
-  else section.append(heading);
+  section.replaceChildren(heading);
+  if (plugin.help) section.append(node("p", "", plugin.help));
   if (plugin.documentation) {
     const link = node("a", "", plugin.documentation.label);
     link.href = plugin.documentation.url;
@@ -710,6 +799,7 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
     const input = appendIntegrationField(target, field, "connect", value);
     if (demo && field.realOnly) input.control.placeholder = "No se utiliza una credencial real en la demo";
     controls.set(field.id, { ...input, secret, field });
+    if (field.discover && plugin.discovery) addHostDiscovery(plugin, input);
     if (target === advancedFields) input.control.addEventListener("invalid", () => { advanced.open = true; });
   }
   if (advancedFields.children.length) form.append(advanced);
@@ -731,9 +821,12 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
   const result = node("output");
   result.setAttribute("aria-live", "polite");
   const status = text => { result.textContent = text; };
+  const testLabel = camera ? "Probar visor" : "Probar conexión";
+  const testHint = demoNotice || "Pulsa «" + testLabel + "» para habilitar «" + (editing ? "Guardar cambios" : "Guardar dispositivo") + "».";
+  if (requireTest || demoNotice) status(testHint);
   const submit = node("button", "", editing ? "Guardar cambios" : "Guardar dispositivo");
   submit.type = "submit";
-  submit.disabled = requireTest;
+  submit.disabled = requireTest || Boolean(demoNotice);
   const actions = node("div", "field-row");
   function payload() {
     const data = Object.fromEntries(new FormData(form));
@@ -757,11 +850,19 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
   function changed() {
     version++;
     tested = null;
-    submit.disabled = requireTest;
-    status("");
+    submit.disabled = requireTest || Boolean(demoNotice);
+    status(requireTest || demoNotice ? testHint : "");
   }
-  form.addEventListener("input", changed);
-  const test = button(camera ? "Probar visor" : "Probar conexión", async () => {
+  form.addEventListener("input", event => {
+    if (event.target !== placement) changed();
+  });
+  let identify;
+  const test = button(testLabel, async () => {
+    if (identify && [...controls.values()].some(({ control, field }) => field.advanced && control.required && !control.value)) {
+      status("Pulsa «Consultar modelo» para rellenar el SIID y el PIID. Si ya conoces esos valores, introdúcelos en Configuración avanzada.");
+      identify.focus();
+      return;
+    }
     if (!form.reportValidity()) return;
     const snapshot = payload();
     const attempt = version;
@@ -771,13 +872,13 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
       const response = await request("/api/devices/preview", snapshot);
       if (version !== attempt) return;
       tested = JSON.stringify(snapshot);
-      submit.disabled = false;
+      submit.disabled = Boolean(demoNotice);
       if (camera) {
         showCamera({ label: snapshot.label, viewer: response.viewer });
-        status("Comprueba la imagen en el visor.");
+        status(["Comprueba la imagen en el visor.", demoNotice].filter(Boolean).join(" "));
       } else {
         status("Conexión verificada. Estado: " + (response.on ? "encendido" : "apagado") +
-          (response.demo ? " (simulación)." : "."));
+          (response.demo ? " (simulación)." : ".") + (demoNotice ? " " + demoNotice : ""));
       }
     } catch (error) {
       if (version === attempt) status(error.message);
@@ -789,7 +890,9 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
   if (plugin.identify) {
     const choices = node("ul", "integration-devices");
     form.append(choices);
-    const identify = button("Consultar modelo", async () => {
+    identify = button("Consultar modelo", async () => {
+      const inputs = [...controls.values()].filter(({ field, secret }) => field.discover || secret);
+      if (!inputs.every(({ control }) => control.reportValidity())) return;
       const requestVersion = version;
       identify.disabled = true;
       choices.replaceChildren();
@@ -829,7 +932,7 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
         identify.disabled = false;
       }
     }, "quiet");
-    actions.append(identify);
+    actions.prepend(identify);
   }
   if (plugin.browse) {
     const choices = node("ul", "integration-devices");
@@ -877,6 +980,7 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
   form.append(actions, result);
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (demoNotice) return;
     const fields = payload();
     if (requireTest && tested !== JSON.stringify(fields)) {
       status("Prueba la conexión antes de guardar.");
@@ -939,7 +1043,8 @@ async function refreshDevices() {
     devices.sort((left, right) => left.label.localeCompare(right.label, "es"));
     list.replaceChildren(...devices.map(deviceRow));
     if (!devices.length) $("device-message").textContent = "Todavía no hay dispositivos guardados.";
-    $("manual-device-plugin").replaceChildren(...plugins.map(plugin => new Option(plugin.label, plugin.id)));
+    $("manual-device-plugin").replaceChildren(new Option("Selecciona cómo conectar el equipo", ""),
+      ...plugins.map(plugin => new Option(plugin.label, plugin.id)));
     $("discover-devices").disabled = !plugins.some(plugin => plugin.discovery);
   } catch (error) {
     $("device-message").textContent = error.message;
@@ -1089,6 +1194,7 @@ function editConnection(provider, existing) {
   }
   const save = node("button", "", "Guardar conexión");
   save.type = "submit";
+  save.disabled = panelMode === "demo";
   const actions = node("div", "field-row");
   actions.append(save);
   setSettingsBack("Volver a Integraciones", () => {
@@ -1100,6 +1206,7 @@ function editConnection(provider, existing) {
   form.append(actions);
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (panelMode === "demo") return;
     save.disabled = true;
     try {
       const info = await request("/api/connections", {
@@ -1114,6 +1221,7 @@ function editConnection(provider, existing) {
     }
   });
   container.replaceChildren(node("h2", "", provider.label), form);
+  if (panelMode === "demo") form.append(node("p", "", "Cambia a modo Real para guardar la conexión."));
   container.hidden = false;
   name.focus();
 }
@@ -1147,7 +1255,8 @@ $("add-device").addEventListener("click", () => {
   showDeviceStep("find");
   $("device-find-title").focus();
 });
-$("connect-manual-device").addEventListener("click", () => {
+$("manual-device-form").addEventListener("submit", event => {
+  event.preventDefault();
   const plugin = integrationState.plugins.find(item => item.id === $("manual-device-plugin").value);
   if (plugin) connectDevice(plugin);
 });
@@ -1171,12 +1280,12 @@ $("discover-devices").addEventListener("click", async () => {
       if (!plugin) continue;
       const row = node("li", "field-row");
       row.append(node("span", "", [device.label, device.pluginLabel, device.model, device.host].filter(Boolean).join(" · ")),
-        button("Conectar", () => connectDevice(plugin, device), "quiet"));
+        button("Configurar", () => connectDevice(plugin, device), "quiet"));
       list.append(row);
     }
     list.hidden = !list.children.length;
-    status.textContent = list.hidden ? "No se encontraron dispositivos compatibles nuevos." :
-      "Selecciona un dispositivo para continuar.";
+    status.textContent = list.hidden ? "No se encontraron equipos nuevos. Si tienes los datos del equipo, usa la configuración manual." :
+      "Pulsa «Configurar» junto al equipo que quieres añadir.";
     if (unavailable.length) status.textContent += " Búsqueda no disponible: " + unavailable.join(", ") + ".";
   } catch (error) {
     status.textContent = error.message;

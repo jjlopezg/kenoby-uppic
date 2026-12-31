@@ -44,6 +44,21 @@ class XiaomiTests(unittest.TestCase):
             self.assertEqual(len(choices), 1)
             self.assertEqual(choices[0]["values"], {"kind": "plug", "siid": 2, "piid": 1})
 
+    def test_find_ip_scans_only_selected_protocol_and_can_find_existing_device(self):
+        config = {"devices": [{"id": "luz", "kind": "light", "driver": "miot",
+                               "host": "192.168.1.133", "label": "Luz"}], "sensors": []}
+        panel = Panel(config, Path.cwd(), False)
+        self.addCleanup(panel.pool.shutdown)
+        with patch.object(miot, "discover", return_value=[
+            {"host": "192.168.1.133", "label": "Xiaomi miIO"},
+            {"host": "192.168.1.136", "label": "Xiaomi miIO"},
+        ]) as search, patch("integrations.yeelight.discover") as other_search:
+            found = panel.discover_integrations("miot")
+        search.assert_called_once_with(False)
+        other_search.assert_not_called()
+        self.assertEqual([device["host"] for device in found["devices"]], ["192.168.1.133", "192.168.1.136"])
+        self.assertEqual(found["unavailable"], [])
+
     def test_existing_matter_connection_keeps_its_id(self):
         with TemporaryDirectory() as folder:
             config_path = Path(folder) / "config.json"

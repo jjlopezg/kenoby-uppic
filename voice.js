@@ -140,7 +140,7 @@
     try {
       const scenes = sceneVoiceHeader();
       const headers = scenes ? { "X-Upic-Voice-Scenes": scenes } : undefined;
-      const response = await fetch("/api/voice/command", {
+      const response = await panelFetch("/api/voice/command", {
         method: "POST", body: clip, signal: current.abort.signal, headers,
       });
       const result = await response.json();

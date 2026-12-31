@@ -13,23 +13,31 @@ from urllib.request import urlopen
 from .lighting import color, setting_value, slider
 
 ID = "miot"
-LABEL = "Xiaomi · IP y token"
+LABEL = "Xiaomi MIoT · IP y token"
 KIND = "device"
-HELP = "Introduce la IP y el token miIO y pulsa Consultar modelo. Si el modelo está publicado, el panel busca sus controles de encendido."
-DOCUMENTATION = {"label": "Cómo obtener el token miIO",
-                 "url": "https://www.home-assistant.io/integrations/xiaomi_miio/#retrieving-the-access-token"}
+HELP = "Busca la IP, introduce el token del equipo y pulsa Consultar modelo. Si hay una ficha pública, Upic sugiere el control de encendido."
 SPEC_ROOT = "https://miot-spec.org/miot-spec-v2"
 DISCOVERY_PORT = 54321
 DISCOVERY_HELLO = bytes.fromhex("21310020") + b"\xff" * 28
 DEMO_HOST = "192.0.2.63"
 FIELDS = [
-    {"id": "host", "label": "Dirección IPv4", "placeholder": "192.168.1.50", "demo": True, "demoOptional": True},
-    {"id": "token", "label": "Token miIO", "type": "password", "length": 32, "demo": True, "realOnly": True},
+    {"id": "host", "label": "Dirección IPv4", "placeholder": "192.168.1.50", "discover": True,
+     "demo": True, "demoOptional": True},
+    {"id": "token", "label": "Token miIO", "type": "password", "length": 32, "pattern": "[0-9A-Fa-f]{32}",
+     "demo": True, "realOnly": True,
+     "guidance": {
+         "label": "Cómo conseguir el token miIO",
+         "text": "El token es el código de 32 caracteres hexadecimales de ese equipo. Busca el token en la información del dispositivo de Xiaomi Home si tu modelo lo muestra. La guía recoge cómo verlo en algunas centrales Xiaomi. Si no aparece, consulta las opciones disponibles para tu modelo. La búsqueda en la red solo obtiene la IP.",
+         "link": {"label": "Ver la guía de referencia sobre tokens",
+                  "url": "https://www.home-assistant.io/integrations/xiaomi_miio/#retrieving-the-access-token"},
+     }},
     {"id": "kind", "label": "Tipo de tarjeta", "options": [
         ["device", "Dispositivo"], ["light", "Luz"], ["plug", "Enchufe"],
     ]},
-    {"id": "siid", "label": "ID de servicio (SIID)", "type": "number", "advanced": True, "demo": True, "demoOptional": True},
-    {"id": "piid", "label": "ID de propiedad de encendido (PIID)", "type": "number", "advanced": True, "demo": True, "demoOptional": True},
+    {"id": "siid", "label": "ID de servicio (SIID)", "type": "number", "advanced": True, "demo": True, "demoOptional": True,
+     "hint": "Identifica la función que se va a controlar, como la luz o la toma. Consultar modelo puede rellenarlo."},
+    {"id": "piid", "label": "ID de propiedad de encendido (PIID)", "type": "number", "advanced": True, "demo": True, "demoOptional": True,
+     "hint": "Identifica la propiedad de encendido y apagado dentro de esa función."},
 ]
 
 
