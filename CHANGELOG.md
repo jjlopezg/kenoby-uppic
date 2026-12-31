@@ -1,5 +1,9 @@
 # Historial de versiones
 
+## 0.1.6
+
+- **Consumo en la demo.** El enchufe Mesa muestra sus lecturas también en configuraciones anteriores. Los enchufes sin lecturas indican ese estado en la ficha.
+
 ## 0.1.5
 
 - **Puerto local.** Upic, la demo y el instalador de arranque de la Pi usan el puerto fijo 8080 por defecto.

@@ -306,6 +306,7 @@ function showDeviceControls(card) {
   const fields = $("device-fields");
   const output = $("device-status");
   const energy = $("device-energy");
+  const emptyEnergy = $("device-energy-empty");
   const refreshEnergy = $("refresh-energy");
   const light = card.kind === "light";
   const endpoint = light ? "/api/light" : "/api/plug";
@@ -323,6 +324,7 @@ function showDeviceControls(card) {
   $("device-title").textContent = card.label;
   fields.replaceChildren();
   energy.hidden = true;
+  emptyEnergy.hidden = true;
   refreshEnergy.onclick = () => update();
   output.textContent = "";
   dialog.showModal();
@@ -446,6 +448,9 @@ function showDeviceControls(card) {
       readings.push(row);
     }
     $("energy-readings").replaceChildren(...readings);
+    emptyEnergy.hidden = light || state.on == null || readings.length > 0;
+    emptyEnergy.textContent = state.demo ? "Este enchufe de la demo no ofrece lecturas de consumo." :
+      "Esta conexión no devolvió lecturas de consumo.";
     refreshEnergy.disabled = busy;
     if (!meterShown && readings.length) {
       meterShown = true;

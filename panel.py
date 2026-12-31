@@ -227,9 +227,11 @@ class Panel:
                     matter_meter = profile == "matter-meter" or (
                         device.get("driver") == "matter" and device.get("entity") == "switch.enchufe_matter_demo"
                     )
-                    tapo_meter = device.get("demo_meter") or (
+                    # The Mesa demo card was shipped before it had a metering flag.
+                    legacy_meter = key == "enchufe-mesa" and not device.get("driver") and not profile
+                    tapo_meter = device.get("demo_meter", legacy_meter or (
                         device.get("driver") == "tapo" and device.get("host") == "192.0.2.61"
-                    )
+                    ))
                     options = self.demo_plug_settings.setdefault(key, {
                         "auto_off": {"type": "toggle", "value": False},
                         "auto_off_minutes": {"type": "number", "value": 30, "min": 1, "max": 1440},

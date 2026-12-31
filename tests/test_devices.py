@@ -192,6 +192,17 @@ class SavedDevicesTests(unittest.TestCase):
             panel.device_controls("plug", "enchufe-mesa", ("auto_off_minutes", True))
         self.assertIsNone(self.panel(demo=False).device_controls("plug", "enchufe-mesa")["on"])
 
+    def test_existing_demo_mesa_without_meter_setting_still_has_readings(self):
+        config = json.loads(self.original)
+        mesa = next(device for device in config["devices"] if device["id"] == "enchufe-mesa")
+        mesa.pop("demo_meter")
+        self.path.write_text(json.dumps(config), encoding="utf-8")
+        self.assertIn("power", self.panel(demo=True).device_controls("plug", "enchufe-mesa")["metrics"])
+        self.assertEqual(self.panel(demo=False).device_controls("plug", "enchufe-mesa")["controls"], {})
+        mesa["demo_meter"] = False
+        self.path.write_text(json.dumps(config), encoding="utf-8")
+        self.assertEqual(self.panel(demo=True).device_controls("plug", "enchufe-mesa")["metrics"], {})
+
     def test_tapo_plug_describes_only_available_features(self):
         switches, metrics, setters = tapo.plug_features({
             "auto_off_enabled": SimpleNamespace(value=False),

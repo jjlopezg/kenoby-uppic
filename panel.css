@@ -134,6 +134,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .device-setting output, #energy-readings dd { font-variant-numeric: tabular-nums; }
 #device-energy { margin-block: 12px; padding: 12px; border: 1px solid #304661; border-radius: 8px; }
 #device-energy h2 { font-size: 1rem; margin: 0; }
+#device-energy-empty { color: var(--muted); font-size: .9rem; }
 #energy-readings { display: grid; gap: 8px; margin-block: 12px; }
 #energy-readings div { display: flex; justify-content: space-between; gap: 10px; }
 #energy-readings dt { color: var(--muted); }
