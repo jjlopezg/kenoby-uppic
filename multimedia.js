@@ -153,7 +153,16 @@ const multimedia = (() => {
     $("media-embed").hidden = true;
     $("media-source").hidden = false;
     embedded = null;
+    updateHeader();
     showActivity();
+  }
+
+  function updateHeader() {
+    const title = embedded ? label(embedded) : "Multimedia";
+    const back = embedded ? "Volver a " + title : "Volver al panel";
+    $("media-title").textContent = title;
+    $("media-return").setAttribute("aria-label", back);
+    $("media-return").title = back;
   }
 
   function select(id) {
@@ -293,11 +302,11 @@ const multimedia = (() => {
     $("media-embed").hidden = false;
     $("media-source").hidden = true;
     $("media-body").scrollTop = 0;
+    updateHeader();
     showActivity();
   }
 
   $("media-form").addEventListener("submit", event => { event.preventDefault(); start(); });
-  $("media-unload").addEventListener("click", unload);
   for (const id of sources.keys()) {
     const tab = button(label(id), () => select(id));
     tab.dataset.id = id;
@@ -322,7 +331,11 @@ const multimedia = (() => {
     history.replaceState(null, "", "/");
     open("spotify");
   }
-  $("media-return").addEventListener("click", () => dialog.close());
+  $("media-return").addEventListener("click", () => {
+    if (embedded) unload();
+    else dialog.close();
+  });
+  $("media-close").addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => {
     if (embedded === "youtube") unload();
   });

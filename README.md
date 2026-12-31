@@ -44,6 +44,18 @@ La radio también admite favoritos por nombre. El volumen cambia de diez en diez
 
 Solo tras detectar la palabra de activación con las órdenes activadas, el panel envía el siguiente fragmento a OpenAI para transcribirlo. Esto también puede ocurrir tras una falsa activación. Para interpretar la orden se envían la transcripción, la fecha y los identificadores y nombres de dispositivos y sensores. La lista de citas y los enlaces de emisoras permanecen en el panel. Para dejar de escuchar, desmarca la casilla o desconecta el micrófono. Si usas un interruptor USB, comprueba que la entrada desaparece al apagarlo. El panel solo intenta recuperar el micrófono seleccionado.
 
+### Escuchar al encender la Raspberry Pi
+
+En Raspberry Pi OS con escritorio y Chromium, activa **Desktop Auto Login** para el usuario que ejecutará Upic. Desde la carpeta del proyecto, ejecuta con ese usuario:
+
+```bash
+python3 raspberrypi/install-kiosk.py
+```
+
+El instalador registra el arranque en el escritorio y muestra el comando para abrir la configuración inicial en una ventana de Chromium. Si ya hay otro proceso de Upic usando el puerto, ciérralo antes de ejecutar ese comando. En esa ventana, conecta el micrófono USB, concede el permiso de forma permanente, calibra la palabra y deja **Activar órdenes** marcado. Si ya guardaste la clave de OpenAI en Upic, puedes usar la misma.
+
+Cierra la configuración inicial y reinicia. Upic abre Chromium en pantalla completa con el mismo perfil y recupera la escucha sin pulsar la pantalla. Comprueba que el indicador de voz muestre **Esperando** y que se apague al desconectar el micrófono. Si usas un puerto distinto, pasa `--port` al instalador desde el principio. Chromium guarda el permiso y la calibración por dirección y puerto. El perfil del quiosco es independiente del navegador de uso general.
+
 ## Multimedia
 
 Pulsa **Multimedia** junto a los espacios. En **Ajustes → Espacios y tarjetas** puedes añadir una tarjeta para cada fuente. También puedes crear accesos rápidos desde Inicio. Los accesos anteriores de YouTube y Spotify abren ahora su sección del panel.
@@ -56,7 +68,7 @@ Pulsa **Multimedia** junto a los espacios. En **Ajustes → Espacios y tarjetas*
 
 Pulsa **Guardar** para añadir un enlace a **Favoritos**. Puedes darle un nombre o guardar de nuevo el mismo enlace para renombrarlo. El navegador guarda los enlaces en este perfil. Evita guardar direcciones con claves o tokens privados.
 
-**Volver al panel** mantiene la radio y la cola local mientras cambias de espacio. Toca de nuevo **Multimedia** para recuperar los controles. **Parar** detiene el audio. El icono de altavoz controla la salida predeterminada en Linux si hay una sesión activa de PipeWire con WirePlumber y `wpctl`. En la demo o sin ese mezclador solo controla la radio y la cola local.
+La flecha de Multimedia vuelve a la fuente desde un reproductor integrado y al panel desde la pantalla de fuentes. La **X** cierra Multimedia y mantiene la radio y la cola local mientras cambias de espacio. **Parar** detiene el audio. El icono de altavoz de la pantalla principal controla la salida predeterminada en Linux si hay una sesión activa de PipeWire con WirePlumber y `wpctl`. En la demo o sin ese mezclador solo controla la radio y la cola local.
 
 ### Spotify Premium opcional
 
@@ -89,7 +101,7 @@ Para arrancar siempre en Real, copia `config.example.json` a `config.json`, adap
 - **Xiaomi por IP y token.** Selecciona un Xiaomi detectado o elige **Xiaomi MIoT · IP y token** en el alta manual y pulsa **Buscar IP en la red**. Abre **Cómo conseguir el token miIO** junto al campo de token para ver la ayuda. Instala `python-miio`, introduce el token del equipo y pulsa **Consultar modelo**. El panel busca una propiedad de encendido legible y escribible en la ficha pública del modelo. Si hay varias, elige la que corresponde. Si falta la ficha, SIID y PIID se pueden indicar en **Configuración avanzada**. Las credenciales se guardan en `.integration-credentials` junto a `config.json`. Las entradas que usan `token_env` siguen funcionando.
 - **Xiaomi guardado con la conexión anterior.** En **Ajustes → Dispositivos → Editar**, pulsa **Conectar por IP y token**. El asistente conserva el dispositivo y sus espacios cuando guardas la nueva conexión.
 - **Cámaras por go2rtc.** Si usas una cámara Xiaomi, comprueba los [modelos compatibles](https://github.com/AlexxIT/go2rtc/blob/master/internal/xiaomi/DEVICES.md) y configura primero la fuente y las credenciales en go2rtc. En **Ajustes → Integraciones**, guarda una vez la URL base del servidor, por ejemplo `http://127.0.0.1:1984` si se ejecuta en la misma Pi. En **Ajustes → Dispositivos → Añadir dispositivo**, elige **Cámara · go2rtc**, selecciona el servidor y escribe el nombre de la fuente. También puedes usar la URL completa de un visor HTTP(S). Pulsa **Probar visor** y elige un espacio. Al cerrar el directo, el panel descarga el visor. Las cámaras guardadas anteriormente aparecen en la misma lista y conservan sus identificadores y tarjetas.
-- **Wi-Fi.** **Ajustes → Wi-Fi** muestra las redes que devuelve NetworkManager. **Gestionar Wi-Fi** abre el editor del escritorio. El comando predeterminado es `nm-connection-editor` y se puede ajustar en `apps.wifi`.
+- **Wi-Fi y red.** En Ajustes puedes consultar las direcciones IPv4 e IPv6 de cada adaptador y buscar redes con NetworkManager. **Gestionar conexiones** abre el editor del escritorio para Wi-Fi y LAN. El comando predeterminado es `nm-connection-editor` y se puede ajustar en `apps.wifi`.
 
 Los plugins de integración se registran en `integrations/__init__.py`. Cada módulo describe el tipo de tarjeta y los campos de alta y valida sus datos. Los plugins de luces y enchufes exponen `power(config, on=None)`. Un plugin de cámara devuelve el visor que carga el navegador. Los plugins con una conexión compartida declaran sus campos aparte. El panel mantiene el catálogo y usa el mismo asistente para configurar y probar los dispositivos.
 

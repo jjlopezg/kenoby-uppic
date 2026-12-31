@@ -12,6 +12,7 @@
   <script src="/multimedia.js" defer></script>
   <script src="/upic.js" defer></script>
   <script src="/voice.js" defer></script>
+  <script src="/touch-keyboard.js" defer></script>
 </head>
 <body>
   <svg id="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -140,9 +141,13 @@
   </dialog>
   <dialog id="media" aria-labelledby="media-title">
     <header class="media-header">
-      <h1 id="media-title">Multimedia</h1>
-      <button type="button" class="volume-open" data-icon="volume" aria-label="Volumen"></button>
-      <button type="button" id="media-return" data-icon="back">Volver al panel</button>
+      <div class="media-heading">
+        <button type="button" id="media-return" class="media-nav-button" data-icon="back"
+          aria-label="Volver al panel" title="Volver al panel"></button>
+        <h1 id="media-title">Multimedia</h1>
+      </div>
+      <button type="button" id="media-close" class="media-nav-button" data-icon="close"
+        aria-label="Cerrar Multimedia" title="Cerrar Multimedia"></button>
     </header>
     <nav id="media-sources" aria-label="Fuentes multimedia"></nav>
     <section id="media-body">
@@ -175,7 +180,6 @@
       </div>
       <div id="media-embed" hidden>
         <div class="media-actions">
-          <button id="media-unload" type="button" data-icon="back">Cerrar reproductor</button>
           <a id="media-external" target="_blank" rel="noopener noreferrer">Abrir en la web</a>
         </div>
         <div id="media-frame"></div>
@@ -324,12 +328,18 @@
         <output id="shortcut-message" aria-live="polite"></output>
       </section>
       <section class="settings-section" id="wifi-settings" hidden>
+        <div class="field-row">
+          <button type="button" id="refresh-network">Actualizar conexión</button>
+          <button type="button" class="quiet" id="manage-wifi">Gestionar conexiones</button>
+        </div>
+        <output id="network-status" aria-live="polite"></output>
+        <div id="network-interfaces"></div>
+        <div class="field-row">
+          <h2>Redes Wi-Fi</h2>
+          <button type="button" class="quiet" id="refresh-wifi">Buscar redes</button>
+        </div>
         <output id="wifi-status" aria-live="polite"></output>
         <ul id="wifi-networks"></ul>
-        <div class="field-row">
-          <button type="button" id="refresh-wifi">Buscar redes</button>
-          <button type="button" class="quiet" id="manage-wifi">Gestionar Wi-Fi</button>
-        </div>
       </section>
       <section class="settings-section" id="device-settings" aria-label="Dispositivos" hidden>
         <div id="device-overview">
@@ -434,23 +444,30 @@
       <output id="shutdown-message" aria-live="polite"></output>
     </div>
   </dialog>
-  <dialog id="light-controls" aria-labelledby="light-title">
+  <dialog id="device-controls" aria-labelledby="device-title">
     <div class="dialog-body">
       <header class="dialog-heading">
-        <h1 id="light-title">Luz</h1>
-        <form method="dialog"><button class="quiet" type="submit" data-icon="close" aria-label="Cerrar controles de luz"></button></form>
+        <h1 id="device-title">Dispositivo</h1>
+        <form method="dialog"><button class="quiet" type="submit" data-icon="close" aria-label="Cerrar ficha"></button></form>
       </header>
-      <div id="light-fields"></div>
-      <output id="light-status" aria-live="polite"></output>
+      <div id="device-fields"></div>
+      <section id="device-energy" hidden aria-labelledby="energy-title">
+        <h2 id="energy-title">Consumo eléctrico</h2>
+        <dl id="energy-readings"></dl>
+        <button id="refresh-energy" class="quiet" type="button">Actualizar lecturas</button>
+      </section>
+      <output id="device-status" aria-live="polite"></output>
     </div>
   </dialog>
   <dialog id="camera" aria-labelledby="camera-title">
     <div class="dialog-body">
       <header class="dialog-heading">
         <h1 id="camera-title">Cámara</h1>
-        <form method="dialog"><button class="quiet" type="submit">Cerrar</button></form>
+        <form method="dialog"><button class="quiet" type="submit" data-icon="close" aria-label="Cerrar cámara"></button></form>
       </header>
       <div id="camera-view"></div>
+      <div id="camera-actions" class="field-row"></div>
+      <output id="camera-status" aria-live="polite"></output>
     </div>
   </dialog>
 </body>

@@ -2,8 +2,10 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import csv
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_interface
 import json
 import os
 from pathlib import Path
@@ -21,6 +23,7 @@ from copy import deepcopy
 
 from integrations import CONNECTION_PROVIDERS, DRIVERS, connection_provider_id, miot, plugin_connection_id
 from integrations.lighting import color, setting_value, slider
+from integrations.outlet import plug_setting_value
 import voice
 
 
@@ -34,6 +37,7 @@ ASSETS = {
     "/voice.js": ("voice.js", "text/javascript"),
     "/upic.js": ("upic.js", "text/javascript"),
     "/voice-worklet.js": ("voice-worklet.js", "text/javascript"),
+    "/touch-keyboard.js": ("touch-keyboard.js", "text/javascript"),
     "/multimedia.css": ("multimedia.css", "text/css"),
     "/multimedia.js": ("multimedia.js", "text/javascript"),
     "/spotify": ("spotify.html", "text/html"),
@@ -59,6 +63,27 @@ def replacement_driver(device):
     return miot.ID if device.get("driver") == "xiaomi_home" else None
 
 
+def device_kinds(plugin):
+    kind_options = next((field["options"] for field in plugin.FIELDS if field["id"] == "kind"), ())
+    return getattr(plugin, "KINDS", tuple(value for value, _ in kind_options) or (plugin.KIND,))
+
+
+def check_device_mode(data, existing, new_kind):
+    previous = existing.get("driver")
+    target = data["plugin"]
+    explicit = "previous_driver" in data
+    if explicit and (not existing or data["previous_driver"] != previous):
+        raise ValueError("La conexión cambió. Vuelve a abrir la ficha del dispositivo.")
+    if not existing or previous == target:
+        return False
+    if not explicit and replacement_driver(existing) != target:
+        raise ValueError("El dispositivo pertenece a otra integración.")
+    old_kind = existing["kind"]
+    if old_kind != new_kind and (old_kind != "device" or new_kind == "camera"):
+        raise ValueError("El nuevo modo debe admitir el tipo de dispositivo guardado.")
+    return True
+
+
 def default_browser():
     for name in ("chromium", "chromium-browser", "google-chrome", "msedge", "chrome"):
         path = shutil.which(name)
@@ -73,6 +98,16 @@ def default_browser():
                 if path.is_file():
                     return str(path)
     return ""
+
+
+def chromium_kiosk_command(browser, url, setup):
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    profile = data_home / "upic" / "chromium"
+    command = [browser, f"--user-data-dir={profile}", "--no-first-run",
+               "--autoplay-policy=no-user-gesture-required"]
+    if not setup:
+        command.extend(("--kiosk", "--noerrdialogs", "--hide-crash-restore-bubble"))
+    return [*command, url]
 
 
 class Panel:
@@ -112,6 +147,7 @@ class Panel:
         self.demo_power = {key: bool(device.get("demo_on"))
                            for key, device in self.devices.items()}
         self.demo_light_settings = {}
+        self.demo_plug_settings = {}
         self.device_locks = {key: Lock() for key in self.devices}
         self.pool = ThreadPoolExecutor(max_workers=8)
 
@@ -164,16 +200,30 @@ class Panel:
             return None
 
     def light_controls(self, key, change=None):
+        return self.device_controls("light", key, change)
+
+    def device_controls(self, kind, key, change=None):
         lock = self.device_locks.get(key) if isinstance(key, str) else None
         if lock is None:
             return None
         with lock:
             device = self.devices.get(key, {})
-            if device.get("kind") != "light":
+            if device.get("kind") != kind:
                 return None
             driver = DRIVERS.get(device.get("driver"))
-            controls = getattr(driver, "light_controls", None)
+            controls = getattr(driver, f"{kind}_controls", None)
             if self.demo:
+                on = self.demo_power[key]
+                if kind == "plug":
+                    demo_meter = device.get("demo_meter") or device.get("driver") == "tapo"
+                    options = self.demo_plug_settings.setdefault(key, {
+                        "auto_off": {"type": "toggle", "value": False},
+                        "auto_off_minutes": {"type": "number", "value": 30, "min": 1, "max": 1440},
+                    } if demo_meter else {})
+                    if change:
+                        options[change[0]]["value"] = plug_setting_value(options, change)
+                    metrics = {"power": 38.6 if on else 0, "today": 0.184, "month": 3.275} if demo_meter else {}
+                    return {"on": on, "controls": deepcopy(options), "metrics": metrics, "demo": True}
                 options = self.demo_light_settings.setdefault(key, {
                     "brightness": slider(70, 1, 100),
                     "temperature": slider(3000, 1700, 6500),
@@ -182,8 +232,10 @@ class Panel:
                 if change:
                     value = setting_value(options, change)
                     options[change[0]]["value"] = f"#{value:06x}" if change[0] == "color" else value
-                return {"on": self.demo_power[key], "controls": deepcopy(options), "demo": True}
+                return {"on": on, "controls": deepcopy(options), "demo": True}
             if driver is None:
+                if change:
+                    raise ValueError("Configura el dispositivo en Ajustes.")
                 return {"on": None, "controls": {}}
             credentials = self.device_credentials(device) if callable(getattr(driver, "credentials", None)) else None
             if callable(controls):
@@ -227,6 +279,7 @@ class Panel:
             providers = [{"id": provider.ID, "label": getattr(provider, "CONNECTION_LABEL", provider.LABEL),
                           "fields": provider.CONNECTION_FIELDS} for provider in CONNECTION_PROVIDERS.values()]
             unmanaged = [{"id": item["id"], "label": item["label"], "kind": item["kind"],
+                          "driver": item.get("driver"),
                           "replacementDriver": replacement_driver(item),
                           **({"viewer": self.describe_camera(item)["viewer"]} if item["kind"] == "camera" else {})}
                          for item in self.devices.values() if item.get("driver") not in DRIVERS]
@@ -235,7 +288,7 @@ class Panel:
                     "cameras": [self.describe_camera(camera) for camera in self.cameras.values()],
                     "plugins": [
                 {"id": plugin.ID, "label": plugin.LABEL, "fields": plugin.FIELDS,
-                 "kind": plugin.KIND,
+                 "kind": plugin.KIND, "deviceKinds": device_kinds(plugin),
                  "connectionDriver": plugin_connection_id(plugin),
                  "alternate": getattr(plugin, "ALTERNATE", None),
                  "documentation": getattr(plugin, "DOCUMENTATION", None),
@@ -318,12 +371,10 @@ class Panel:
             raise ValueError("Selecciona una integración instalada.")
         connection = self.connection_for(data, plugin)
         settings = {**data, **({"host": connection["host"]} if connection and "host" in connection else {})}
-        device = plugin.device_config(settings, self.demo)
+        device = {"kind": plugin.KIND, **plugin.device_config(settings, self.demo)}
         key = data.get("id")
         existing = self.devices.get(key, {}) if isinstance(key, str) else {}
-        replacing = replacement_driver(existing) == plugin_id
-        if existing and existing.get("driver") != plugin_id and not replacing:
-            raise ValueError("El dispositivo pertenece a otra integración.")
+        replacing = check_device_mode(data, existing, device["kind"])
         if plugin.KIND == "camera":
             return {"viewer": device["viewer"], "model": device["model"]}
         if self.demo:
@@ -397,9 +448,9 @@ class Panel:
         fingerprint = identity(device)
         with self.config_lock:
             existing = self.devices.get(key)
-            replacing = replacement_driver(existing or {}) == plugin_id
-            if existing_id and (existing is None or (existing.get("driver") != plugin_id and not replacing)):
+            if existing_id and existing is None:
                 raise ValueError("El dispositivo ya no está disponible.")
+            replacing = check_device_mode(data, existing or {}, device["kind"])
             if fingerprint and any(
                 item["id"] != key and item.get("driver") == plugin_id and identity(item) == fingerprint
                 for item in self.devices.values()
@@ -414,6 +465,8 @@ class Panel:
                 stored = next((item for item in config["devices"] if item["id"] == key), None)
                 if existing and stored is None:
                     raise ValueError("El dispositivo ya no figura en config.json.")
+                if replacing:
+                    check_device_mode(data, stored, device["kind"])
                 if not replacing:
                     device = {**(stored or {}), **device}
                 credential_parser = getattr(plugin, "credentials", None)
@@ -427,9 +480,13 @@ class Panel:
                 else:
                     secrets = None
                 validate = getattr(plugin, "validate_device", None)
+                selected = connection["secrets"] if connection else secrets
                 if callable(validate):
-                    selected = connection["secrets"] if connection else secrets
                     validate(device, selected if selected is not None else self.device_credentials(device))
+                if replacing and plugin.KIND != "camera":
+                    state = plugin.power(device, secrets=selected) if credential_parser else plugin.power(device)
+                    if state is None:
+                        raise ValueError("No se pudo verificar el nuevo modo de conexión.")
                 with self.device_locks.get(key, Lock()):
                     self.write_item(config, self.config_path, "devices", device, secrets)
                     if existing:
@@ -484,6 +541,7 @@ class Panel:
                     self.device_locks.pop(item_id)
                     self.demo_power.pop(item_id)
                     self.demo_light_settings.pop(item_id, None)
+                    self.demo_plug_settings.pop(item_id, None)
             else:
                 items.pop(item_id)
             if self.config.get("spaces") is not None:
@@ -563,24 +621,70 @@ class Panel:
                 "memory_total": memory.get("MemTotal"), "memory_available": memory.get("MemAvailable"),
                 "disk_total": disk.total, "disk_free": disk.free}
 
-    def network_status(self):
+    def network_status(self, details=False):
+        types = ("wifi", "ethernet")
+        status = dict.fromkeys(types)
+        interfaces = {kind: [] for kind in types}
+        result = {**status, "interfaces": interfaces, "available": False} if details else status
         if self.demo:
-            return {"wifi": True, "ethernet": False}
-        status = {"wifi": None, "ethernet": None}
+            demo = {"wifi": True, "ethernet": True}
+            if details:
+                demo.update(available=True, interfaces={
+                    "wifi": [{"name": "wlan0", "state": "on", "connection": "Casa (demo)",
+                              "addresses": ["192.0.2.21", "2001:db8::21"]}],
+                    "ethernet": [{"name": "eth0", "state": "on", "connection": "Red cableada (demo)",
+                                  "addresses": ["192.0.2.22"]}],
+                })
+            return demo
         nmcli = shutil.which("nmcli")
         if not nmcli:
-            return status
+            return result
+
+        def read(*args):
+            return subprocess.run([nmcli, "-t", *args], env={**os.environ, "LC_ALL": "C"},
+                                  capture_output=True, encoding="utf-8", errors="replace",
+                                  timeout=3, check=True).stdout
+
         try:
-            result = subprocess.run(
-                [nmcli, "-t", "-f", "TYPE,STATE", "device", "status"],
-                env={**os.environ, "LC_ALL": "C"}, capture_output=True,
-                text=True, timeout=3, check=True,
-            )
+            devices = read("-e", "yes", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status")
         except (OSError, subprocess.SubprocessError):
-            return status
-        connected = {line.partition(":")[0] for line in result.stdout.splitlines()
-                     if line.partition(":")[2] in ("connected", "connected (externally)")}
-        return {kind: kind in connected for kind in status}
+            return result
+        by_name = {}
+        for row in csv.reader(devices.splitlines(), delimiter=":", escapechar="\\", quoting=csv.QUOTE_NONE):
+            if len(row) != 4 or row[1] not in interfaces:
+                continue
+            name, kind, state, connection = row
+            state = ("on" if state in ("connected", "connected (externally)") else
+                     "busy" if state.startswith("connecting") else "unknown" if state == "unmanaged" else "off")
+            interface = {"name": name, "state": state, "connection": connection if connection != "--" else "",
+                         "addresses": None}
+            interfaces[kind].append(interface)
+            by_name[name] = interface
+        for kind, items in interfaces.items():
+            states = {item["state"] for item in items}
+            result[kind] = True if "on" in states else None if states == {"unknown"} else False
+        if not details:
+            return result
+        result["available"] = True
+        try:
+            addresses = read("-e", "no", "-f", "GENERAL.DEVICE,IP4.ADDRESS,IP6.ADDRESS", "device", "show")
+        except (OSError, subprocess.SubprocessError):
+            return result
+        interface = None
+        for item in by_name.values():
+            item["addresses"] = []
+        for line in addresses.splitlines():
+            field, _, value = line.partition(":")
+            if field == "GENERAL.DEVICE":
+                interface = by_name.get(value)
+            elif interface is not None and field.startswith(("IP4.ADDRESS[", "IP6.ADDRESS[")):
+                try:
+                    address = str(ip_interface(value).ip)
+                except ValueError:
+                    continue
+                if address not in interface["addresses"]:
+                    interface["addresses"].append(address)
+        return result
 
     def describe_sensor(self, sensor):
         result = {field: sensor[field] for field in ("label", "unit", "icon")}
@@ -750,9 +854,21 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, status, data):
         self.respond(status, json.dumps(data, ensure_ascii=False).encode(), "application/json")
 
+    def local_authority(self, authority):
+        port = self.server.server_port
+        authority = authority.lower()
+        for host in ("127.0.0.1", "localhost"):
+            if authority == f"{host}:{port}" or (port == 80 and authority == host):
+                return host
+        return None
+
     def local_request(self):
-        host = f"127.0.0.1:{self.server.server_port}"
-        return self.headers.get("Host") in (host, f"localhost:{self.server.server_port}")
+        return self.local_authority(self.headers.get("Host", "")) is not None
+
+    def local_origin(self):
+        origin = self.headers.get("Origin", "")
+        host = self.local_authority(self.headers.get("Host", ""))
+        return host is not None and origin.startswith("http://") and self.local_authority(origin[7:]) == host
 
     def run_in_current_mode(self, action):
         if not self.panel.switchable or not self.local_request():
@@ -788,7 +904,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(503, {"error": "No se pudo leer la configuración de voz."})
             return self.reply(200, {"available": bool(key), "source": source})
         if path == "/api/network":
-            return self.reply(200, self.panel.network_status())
+            params = parse_qs(urlsplit(self.path).query)
+            return self.reply(200, self.panel.network_status(details=params.get("details") == ["1"]))
         if path == "/api/volume":
             try:
                 return self.reply(200, self.panel.volume())
@@ -796,9 +913,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"system": False})
         if path == "/api/integrations":
             return self.reply(200, self.panel.integrations())
-        if path == "/api/light":
+        if path in ("/api/light", "/api/plug"):
             key = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
-            return self.reply_light(key)
+            return self.reply_device_controls(path[5:], key)
         if path == "/api/system":
             return self.reply(200, self.panel.system_info())
         if path == "/api/integrations/test":
@@ -834,8 +951,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.run_in_current_mode(self.post)
 
     def post(self):
-        if (not self.local_request()
-                or self.headers.get("Origin") != f"http://{self.headers.get('Host')}"):
+        if not self.local_origin():
             return self.reply(403, {"error": "Solo se admiten órdenes desde este panel"})
         path = urlsplit(self.path).path
         if path == "/api/voice/command":
@@ -875,11 +991,13 @@ class Handler(BaseHTTPRequestHandler):
                 if on is None:
                     return self.reply(409, {"error": "Dispositivo sin configurar"})
                 return self.reply(200, {"on": on})
-            if path == "/api/light":
+            if path in ("/api/light", "/api/plug"):
                 setting = data.get("setting")
-                if setting not in ("brightness", "temperature", "color", "effect"):
-                    return self.reply(400, {"error": "Ajuste de luz no válido."})
-                return self.reply_light(data.get("id"), (setting, data.get("value")))
+                allowed = (("brightness", "temperature", "color", "effect") if path == "/api/light"
+                           else ("auto_off", "auto_off_minutes", "led"))
+                if setting not in allowed:
+                    return self.reply(400, {"error": "Ajuste de dispositivo no válido."})
+                return self.reply_device_controls(path[5:], data.get("id"), (setting, data.get("value")))
             if path == "/api/volume":
                 level, muted = data.get("level"), data.get("muted")
                 if (level is None and muted is None
@@ -978,16 +1096,17 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def reply_light(self, key, change=None):
+    def reply_device_controls(self, kind, key, change=None):
+        label = "la bombilla" if kind == "light" else "el enchufe"
         try:
-            result = self.panel.light_controls(key, change)
+            result = self.panel.device_controls(kind, key, change)
         except ValueError as error:
             return self.reply(400, {"error": str(error)})
         except Exception as error:
-            print(f"Luz: {type(error).__name__}", flush=True)
-            return self.reply(502, {"error": "No se pudo comunicar con la bombilla. Comprueba su conexión."})
+            print(f"{kind}: {type(error).__name__}", flush=True)
+            return self.reply(502, {"error": f"No se pudo comunicar con {label}. Comprueba su conexión."})
         if result is None:
-            return self.reply(404, {"error": "Luz no disponible."})
+            return self.reply(404, {"error": "Dispositivo no disponible."})
         return self.reply(200, result)
 
     def receive_voice(self):
@@ -1026,9 +1145,19 @@ def main():
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
     parser.add_argument("--demo", action="store_true", help="Simular sensores y dispositivos")
     parser.add_argument("--allow-shutdown", action="store_true", help="Permitir apagar el equipo desde el panel")
-    parser.add_argument("--open-browser", action="store_true", help="Abrir el panel en el navegador")
+    browser_mode = parser.add_mutually_exclusive_group()
+    browser_mode.add_argument("--open-browser", action="store_true", help="Abrir el panel en el navegador")
+    browser_mode.add_argument("--kiosk", action="store_true", help="Abrir Chromium en modo quiosco con el perfil de Upic")
+    browser_mode.add_argument("--kiosk-setup", action="store_true", help="Configurar el perfil y el micrófono en una ventana de Chromium")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
+    kiosk = args.kiosk or args.kiosk_setup
+    if kiosk:
+        if not sys.platform.startswith("linux") or not args.port or os.geteuid() == 0:
+            parser.error("El quiosco requiere Linux, un puerto fijo y el usuario del escritorio.")
+        browser = shutil.which("chromium") or shutil.which("chromium-browser")
+        if not browser:
+            parser.error("Instala Chromium para iniciar el quiosco.")
     config_path = args.config.resolve()
     has_config = config_path.is_file()
     source = config_path if has_config else ROOT / "config.example.json"
@@ -1036,15 +1165,21 @@ def main():
     panel = Panel(config, config_path.parent, args.demo or not has_config,
                   args.allow_shutdown, config_path, switchable=True)
     with ThreadingHTTPServer(("127.0.0.1", args.port), partial(Handler, panel=panel)) as server:
-        url = f"http://127.0.0.1:{server.server_port}"
+        port = server.server_port
+        url = "http://127.0.0.1" if port == 80 else f"http://127.0.0.1:{port}"
         print(f"kenoby&uppic: {url}", flush=True)
-        if args.open_browser:
-            webbrowser.open(url)
+        kiosk_browser = None
         try:
+            if kiosk:
+                kiosk_browser = subprocess.Popen(chromium_kiosk_command(browser, url, args.kiosk_setup))
+            elif args.open_browser:
+                webbrowser.open(url)
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
+            if kiosk_browser is not None and kiosk_browser.poll() is None:
+                kiosk_browser.terminate()
             panel.pool.shutdown()
 
 

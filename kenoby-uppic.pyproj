@@ -23,6 +23,7 @@
     <Compile Include="integrations\go2rtc.py" />
     <Compile Include="integrations\home_assistant.py" />
     <Compile Include="integrations\lighting.py" />
+    <Compile Include="integrations\outlet.py" />
     <Content Include="index.html" />
     <Content Include="panel.css" />
     <Content Include="panel.js" />
@@ -30,6 +31,7 @@
     <Content Include="upic.js" />
     <Content Include="voice-worklet.js" />
     <Content Include="voice.js" />
+    <Content Include="touch-keyboard.js" />
     <Content Include="multimedia.js" />
     <Content Include="multimedia.css" />
     <Content Include="spotify.html" />
@@ -43,6 +45,7 @@
     <Content Include="tests\multimedia.test.cjs" />
     <Content Include="config.example.json" />
     <Content Include="README.md" />
+    <Content Include="raspberrypi\install-kiosk.py" />
     <Content Include="VERSION" />
     <Content Include="CHANGELOG.md" />
   </ItemGroup>

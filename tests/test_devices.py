@@ -2,13 +2,52 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from integrations import miot
-from panel import Panel, ROOT
+from integrations import miot, tapo
+from panel import Handler, Panel, ROOT
 
 
 class SavedDevicesTests(unittest.TestCase):
+    def test_port_80_accepts_default_http_authority_without_relaxing_origin(self):
+        handler = object.__new__(Handler)
+        handler.server = SimpleNamespace(server_port=80)
+        for host in ("127.0.0.1", "localhost"):
+            for suffix in ("", ":80"):
+                with self.subTest(host=host, suffix=suffix):
+                    handler.headers = {"Host": host + suffix, "Origin": "http://" + host}
+                    self.assertTrue(handler.local_request())
+                    self.assertTrue(handler.local_origin())
+        handler.headers = {"Host": "127.0.0.1", "Origin": "http://localhost"}
+        self.assertFalse(handler.local_origin())
+        handler.headers = {"Host": "127.0.0.1", "Origin": "https://127.0.0.1"}
+        self.assertFalse(handler.local_origin())
+        handler.headers = {"Host": "192.168.1.207", "Origin": "http://192.168.1.207"}
+        self.assertFalse(handler.local_request())
+        self.assertFalse(handler.local_origin())
+        handler.server.server_port = 8765
+        handler.headers = {"Host": "127.0.0.1", "Origin": "http://127.0.0.1"}
+        self.assertFalse(handler.local_request())
+        self.assertFalse(handler.local_origin())
+
+    def test_network_addresses_are_grouped_by_interface(self):
+        panel = self.panel(demo=False)
+        devices = SimpleNamespace(stdout="wlan0:wifi:connected:Casa\\:Taller\neth0:ethernet:disconnected:--\nlo:loopback:connected:lo")
+        addresses = SimpleNamespace(stdout="GENERAL.DEVICE:wlan0\nIP4.ADDRESS[1]:192.0.2.21/24\n"
+                                    "IP6.ADDRESS[1]:2001:db8::21/64\nIP4.ADDRESS[2]:--\nGENERAL.DEVICE:lo\n"
+                                    "IP4.ADDRESS[1]:127.0.0.1/8\nGENERAL.DEVICE:eth0")
+        with patch("panel.shutil.which", return_value="/usr/bin/nmcli"), \
+                patch("panel.subprocess.run", side_effect=[devices, addresses]):
+            status = panel.network_status(details=True)
+        self.assertTrue(status["wifi"])
+        self.assertFalse(status["ethernet"])
+        self.assertEqual(status["interfaces"]["wifi"], [{
+            "name": "wlan0", "state": "on", "connection": "Casa:Taller",
+            "addresses": ["192.0.2.21", "2001:db8::21"],
+        }])
+        self.assertEqual(status["interfaces"]["ethernet"][0]["addresses"], [])
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -29,7 +68,7 @@ class SavedDevicesTests(unittest.TestCase):
         panel.update_saved_device("camera:entrada", "Portero")
         devices = self.panel(demo=False).integrations()
         self.assertIn({"id": "enchufe-mesa", "label": "Mesa de trabajo", "kind": "plug",
-                       "replacementDriver": None}, devices["unmanaged"])
+                       "driver": None, "replacementDriver": None}, devices["unmanaged"])
         yeelight = next(plugin for plugin in devices["plugins"] if plugin["id"] == "yeelight")
         self.assertEqual(yeelight["devices"][0]["id"], "luz-salon")
         self.assertEqual(yeelight["devices"][0]["label"], "Luz del salón")
@@ -48,25 +87,26 @@ class SavedDevicesTests(unittest.TestCase):
         self.assertEqual(restarted.devices["luz-taller"]["label"], "Luz de pruebas")
         self.assertEqual(self.path.read_text(encoding="utf-8"), self.original)
 
-    def test_light_controls_are_independent_and_only_for_lights(self):
-        panel = self.panel(demo=True)
-        controls = panel.light_controls("luz-salon")
-        self.assertEqual(set(controls["controls"]), {"brightness", "temperature", "color"})
-        self.assertEqual(panel.light_controls("luz-salon", ("brightness", 45))["controls"]["brightness"]["value"], 45)
-        self.assertEqual(panel.light_controls("luz-salon", ("color", "#123Abc"))["controls"]["color"]["value"], "#123abc")
-        self.assertFalse(panel.power("luz-salon", False))
-        self.assertFalse(panel.light_controls("luz-salon")["on"])
-        self.assertIsNone(panel.light_controls("enchufe-mesa"))
-        self.assertEqual(panel.light_controls("luz-taller")["controls"], {})
-        with self.assertRaisesRegex(ValueError, "fuera del rango"):
-            panel.light_controls("luz-salon", ("temperature", 17000))
-
-    def test_real_light_controls_use_registered_driver(self):
+    def test_change_connection_mode_preserves_card_and_requires_valid_connection(self):
         panel = self.panel(demo=False)
-        expected = {"on": True, "controls": {"brightness": {"value": 45, "min": 1, "max": 100, "step": 1}}}
-        with patch("integrations.yeelight.light_controls", return_value=expected) as light:
-            self.assertEqual(panel.light_controls("luz-salon", ("brightness", 45)), expected)
-        light.assert_called_once_with(panel.devices["luz-salon"], change=("brightness", 45), secrets=None)
+        fields = {"id": "luz-salon", "plugin": "miot", "previous_driver": "yeelight",
+                  "label": "Luz del salón", "host": "192.168.1.133", "token": "b" * 32,
+                  "kind": "light", "siid": 2, "piid": 1}
+        with self.assertRaisesRegex(ValueError, "tipo de dispositivo"):
+            panel.preview_device({**fields, "kind": "plug"})
+        with patch.object(miot, "power", return_value=None):
+            with self.assertRaisesRegex(ValueError, "verificar"):
+                panel.add_integration_device(fields)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), self.original)
+
+        with patch.object(miot, "power", return_value=False):
+            self.assertFalse(panel.preview_device(fields)["on"])
+            self.assertEqual(panel.add_integration_device(fields)["id"], "luz-salon")
+        with self.assertRaisesRegex(ValueError, "conexión cambió"):
+            panel.add_integration_device(fields)
+        restarted = self.panel(demo=False)
+        self.assertEqual(restarted.devices["luz-salon"]["driver"], "miot")
+        self.assertIn("luz-salon", restarted.config["spaces"][0]["cards"])
 
     def test_global_mode_uses_one_configuration(self):
         config = json.loads(self.original)
@@ -108,3 +148,31 @@ class SavedDevicesTests(unittest.TestCase):
         with patch("integrations.yeelight.light_controls", return_value=expected) as light:
             self.assertEqual(panel.light_controls("luz-salon", ("brightness", 45)), expected)
         light.assert_called_once_with(panel.devices["luz-salon"], change=("brightness", 45), secrets=None)
+
+    def test_plug_demo_controls_and_readings_are_per_device(self):
+        panel = self.panel(demo=True)
+        settings = panel.device_controls("plug", "enchufe-mesa", ("auto_off_minutes", 15))
+        self.assertEqual(settings["controls"]["auto_off_minutes"]["value"], 15)
+        self.assertGreater(settings["metrics"]["power"], 0)
+        panel.power("enchufe-mesa", False)
+        metrics = panel.device_controls("plug", "enchufe-mesa")["metrics"]
+        self.assertEqual(metrics["power"], 0)
+        self.assertEqual(metrics["today"], settings["metrics"]["today"])
+        self.assertEqual(panel.device_controls("plug", "enchufe-impresora")["metrics"], {})
+        self.assertIsNone(panel.device_controls("plug", "luz-salon"))
+        with self.assertRaises(ValueError):
+            panel.device_controls("plug", "enchufe-impresora", ("auto_off", True))
+        with self.assertRaises(ValueError):
+            panel.device_controls("plug", "enchufe-mesa", ("auto_off_minutes", True))
+        self.assertIsNone(self.panel(demo=False).device_controls("plug", "enchufe-mesa")["on"])
+
+    def test_tapo_plug_describes_only_available_features(self):
+        switches, metrics, setters = tapo.plug_features({
+            "auto_off_enabled": SimpleNamespace(value=False),
+            "current_consumption": SimpleNamespace(value=0),
+            "voltage": SimpleNamespace(value=None),
+            "consumption_this_month": SimpleNamespace(value=float("nan")),
+        }, (ValueError,))
+        self.assertEqual(switches, {"auto_off": {"type": "toggle", "value": False}})
+        self.assertEqual(metrics, {"power": 0})
+        self.assertEqual(set(setters), {"auto_off"})

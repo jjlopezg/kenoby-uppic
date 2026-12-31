@@ -59,6 +59,8 @@ test("Multimedia táctil en modo demo", { timeout: 45000 }, async t => {
   });
   await page.goto(base);
   await page.tap("#open-media");
+  assert.equal(await page.locator("#media .volume-open").count(), 0);
+  assert.equal(await page.locator("#media-return + #media-title").count(), 1);
   for (const selector of ["#media", "#media-sources", "#media-body"]) {
     assert.ok(await page.locator(selector).evaluate(el =>
       el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight), selector);
@@ -117,10 +119,12 @@ test("Multimedia táctil en modo demo", { timeout: 45000 }, async t => {
     assert.equal(await page.getAttribute("#media iframe", "src"),
       "https://open.spotify.com/embed/playlist/0123456789012345678901");
     assert.equal(await page.getAttribute("audio", "src"), null);
-    await page.tap("#media-return");
+    await page.tap("#media-close");
     await page.tap("#open-media");
     assert.equal(await page.locator("#media iframe").count(), 1);
-    await page.tap("#media-unload");
+    await page.tap("#media-return");
+    assert.equal(await page.locator("#media iframe").count(), 0);
+    assert.equal(await page.locator("#media[open]").count(), 1);
     await page.tap("#media-return");
   });
 
@@ -132,7 +136,7 @@ test("Multimedia táctil en modo demo", { timeout: 45000 }, async t => {
       "https://www.youtube-nocookie.com/embed/01234567890");
     const box = await page.locator("#media iframe").boundingBox();
     assert.ok(box.width >= 480 && box.height >= 270);
-    await page.tap("#media-return");
+    await page.tap("#media-close");
     await page.waitForSelector("#media iframe", { state: "detached" });
   });
 
@@ -162,13 +166,15 @@ test("Multimedia táctil en modo demo", { timeout: 45000 }, async t => {
     await loaded();
     await page.locator("audio").evaluate(el => { el.currentTime = el.duration - 0.1; });
     await page.waitForFunction(() => document.getElementById("media-track").textContent === "Dos.wav");
-    await page.tap("#media .volume-open");
+    await page.tap("#media-return");
+    await page.tap(".panel .volume-open");
     await page.waitForSelector("#volume-slider:enabled");
     await page.fill("#volume-slider", "35");
     await page.tap("#volume-mute");
     assert.equal(await page.locator("audio").evaluate(el => el.volume), 0.35);
     assert.equal(await page.locator("audio").evaluate(el => el.muted), true);
     await page.keyboard.press("Escape");
+    await page.tap("#open-media");
     await page.tap("#media-stop");
     assert.equal(await page.getAttribute("audio", "src"), null);
   });

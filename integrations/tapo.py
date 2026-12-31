@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from ipaddress import IPv4Address
 
 from .lighting import color, setting_value, slider
+from .outlet import plug_setting_value, reading
 
 ID = "tapo"
 LABEL = "TP-Link Tapo"
@@ -157,3 +158,56 @@ async def adjust_light(config, change, secrets):
 
 def light_controls(config, change=None, secrets=None):
     return asyncio.run(adjust_light(config, change, secrets))
+
+
+PLUG_SWITCHES = {"auto_off_enabled": "auto_off", "led": "led"}
+PLUG_METERS = {
+    "current_consumption": "power", "consumption_today": "today",
+    "consumption_this_month": "month", "consumption_total": "since_reboot",
+    "voltage": "voltage", "current": "current",
+}
+
+
+def plug_features(features, read_errors):
+    controls, metrics, setters = {}, {}, {}
+    for feature_id, key in {**PLUG_SWITCHES, **PLUG_METERS, "auto_off_minutes": "auto_off_minutes"}.items():
+        feature = features.get(feature_id)
+        if feature is None:
+            continue
+        try:
+            value = feature.value
+        except read_errors:
+            continue
+        if feature_id in PLUG_METERS:
+            if reading(value):
+                metrics[key] = value
+            continue
+        if feature_id in PLUG_SWITCHES and type(value) is bool:
+            controls[key] = {"type": "toggle", "value": value}
+        elif feature_id == "auto_off_minutes" and type(value) is int:
+            # Some versions expose a generic number range instead of device-specific limits.
+            low, high = feature.minimum_value, feature.maximum_value
+            controls[key] = {"type": "number", "value": value, "min": max(1, low or 1),
+                             "max": high if high is not None else 1440}
+        if key in controls:
+            setters[key] = feature
+    return controls, metrics, setters
+
+
+async def adjust_plug(config, change, secrets):
+    from kasa import KasaException
+
+    async with connected_device(config, secrets) as device:
+        await device.update()
+        errors = (KasaException, KeyError, ValueError)
+        controls, metrics, setters = plug_features(device.features, errors)
+        if change:
+            value = plug_setting_value(controls, change)
+            await setters[change[0]].set_value(value)
+            await device.update()
+            controls, metrics, _ = plug_features(device.features, errors)
+        return {"on": device.is_on, "controls": controls, "metrics": metrics}
+
+
+def plug_controls(config, change=None, secrets=None):
+    return asyncio.run(adjust_plug(config, change, secrets))

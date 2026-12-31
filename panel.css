@@ -110,21 +110,29 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 [aria-checked="true"] .track { background: #f2a638; }
 [aria-checked="true"] .track::after { transform: translateX(26px); }
 .card-open { border-radius: 8px; background: #214064; padding-inline: 12px; }
-.card:has(.light-card-open) { position: relative; }
-.light-card-open { display: grid; justify-items: center; gap: clamp(4px, 1.5vh, 10px);
+.card:has(.device-card-open) { position: relative; }
+.device-card-open { display: grid; justify-items: center; gap: clamp(4px, 1.5vh, 10px);
   width: 100%; padding: 0; border-radius: 8px; background: transparent; }
-.light-card-open::after { content: ""; position: absolute; inset: 0; border-radius: 13px; }
-.light-card-open:focus-visible::after { box-shadow: inset 0 0 0 2px var(--blue); }
-.light-card-open:hover .card-title { color: var(--blue); }
-.card:has(.light-card-open) .switch { z-index: 1; }
-#light-controls { width: min(94vw, 410px); }
-#light-controls .dialog-heading button { display: grid; place-items: center; }
-#light-fields { display: grid; gap: 8px; margin-block: 14px 8px; }
-.light-setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+.device-card-open::after { content: ""; position: absolute; inset: 0; border-radius: 13px; }
+.device-card-open:focus-visible::after { box-shadow: inset 0 0 0 2px var(--blue); }
+.device-card-open:hover .card-title { color: var(--blue); }
+.card:has(.device-card-open) .switch { z-index: 1; }
+#device-controls { width: min(94vw, 410px); }
+#device-controls .dialog-heading button, #camera .dialog-heading button { display: grid; place-items: center; }
+#device-fields { display: grid; gap: 8px; margin-block: 14px 8px; }
+.device-setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
   gap: 4px 10px; padding: 8px 10px; border: 1px solid #304661; border-radius: 8px; }
-.light-setting input[type="range"] { grid-column: 1 / -1; width: 100%; margin: 0; padding: 0; }
-.light-setting input[type="color"] { width: 58px; }
-.light-setting output { font-variant-numeric: tabular-nums; }
+.device-setting input[type="range"] { grid-column: 1 / -1; width: 100%; margin: 0; padding: 0; }
+.device-setting input[type="color"] { width: 58px; }
+.device-setting input[type="number"] { width: 6rem; }
+.device-setting input[type="checkbox"] { width: 22px; height: 22px; accent-color: var(--blue); }
+.device-setting output, #energy-readings dd { font-variant-numeric: tabular-nums; }
+#device-energy { margin-block: 12px; padding: 12px; border: 1px solid #304661; border-radius: 8px; }
+#device-energy h2 { font-size: 1rem; margin: 0; }
+#energy-readings { display: grid; gap: 8px; margin-block: 12px; }
+#energy-readings div { display: flex; justify-content: space-between; gap: 10px; }
+#energy-readings dt { color: var(--muted); }
+#energy-readings dd { margin: 0; white-space: nowrap; }
 .scene-form { display: grid; gap: 7px; min-width: 0; }
 .scene-form .field-row { flex-wrap: wrap; }
 .scene-form .field-row select { flex: 1 1 130px; min-width: 0; }
@@ -158,6 +166,22 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 
 dialog { padding: 0; border: 1px solid #415b7a; border-radius: 16px; background: #101c2d; color: #edf4fe; width: min(94vw, 610px); max-height: 90dvh; }
 dialog::backdrop { background: #020711b8; }
+dialog[data-touch-keyboard] {
+  max-height: calc(100dvh - var(--touch-keyboard-height, 0px) - 12px);
+  margin-block: 6px auto;
+}
+#touch-keyboard {
+  position: fixed; inset: auto 0 0; z-index: 20; display: grid; gap: 4px;
+  padding: 6px max(5px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(5px, env(safe-area-inset-left));
+  background: #101c2d; border-top: 1px solid #415b7a;
+  max-height: 57dvh; overflow-y: auto;
+}
+#touch-keyboard > div { display: flex; justify-content: center; gap: 4px; }
+#touch-keyboard button {
+  flex: 1 1 0; max-width: 62px; min-width: 0; min-height: 34px;
+  padding: 2px; font-size: clamp(13px, 3.8vw, 18px); touch-action: manipulation;
+}
+#touch-keyboard .touch-key-wide { flex-grow: 3; max-width: 220px; }
 .dialog-body { padding: 17px; }
 .dialog-heading, .field-row { display: flex; gap: 8px; align-items: center; }
 .dialog-heading { justify-content: space-between; }
@@ -186,6 +210,24 @@ dialog::backdrop { background: #020711b8; }
 .dialog-body p { color: var(--muted); }
 .settings-section { display: grid; gap: 8px; padding: 12px; margin: 12px 0; border: 1px solid #304661; border-radius: 9px; }
 .settings-section legend { font-weight: 700; }
+#wifi-settings .field-row { flex-wrap: wrap; }
+#wifi-settings h2 { font-size: 1rem; margin: 0; }
+#network-interfaces { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 8px; }
+.network-interface-group { min-width: 0; padding: 10px; border: 1px solid #304661; border-radius: 8px; }
+.network-interface-group h2 { display: flex; align-items: center; gap: 8px; }
+.network-interface-group h2 .icon { width: 20px; height: 20px; }
+.network-interface-group p { margin: 6px 0; overflow-wrap: anywhere; }
+.network-interface + .network-interface { margin-top: 10px; padding-top: 10px; border-top: 1px solid #304661; }
+.network-interface[data-state="on"] .network-link-state { color: #80e5b3; }
+.network-interface[data-state="off"] .network-link-state { color: #ffaba4; }
+.network-interface[data-state="busy"] .network-link-state { color: var(--gold); }
+.network-addresses { margin: 7px 0 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; }
+.network-addresses dt { color: var(--muted); }
+.network-addresses dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
+#wifi-networks { list-style: none; margin: 0; padding: 0; }
+#wifi-networks li { display: flex; justify-content: space-between; gap: 8px; padding: 7px 0; border-top: 1px solid #304661; }
+#wifi-networks li > span:first-child { overflow-wrap: anywhere; }
+#wifi-networks li > span:last-child { white-space: nowrap; color: var(--muted); }
 .field-row input { flex: 1; min-width: 60px; }
 .field-row button { flex: none; }
 .dialog-body button, .empty button { border-radius: 8px; background: #245c98; padding: 7px 12px; min-height: 42px; }
@@ -197,6 +239,8 @@ dialog::backdrop { background: #020711b8; }
 .option input { width: 19px; height: 19px; flex: none; }
 output { color: #bbd5ee; font-size: 13px; }
 .camera-frame { display: block; border: 0; width: 100%; height: min(62dvh, 400px); background: #050b13; margin-top: 10px; }
+#camera-view:fullscreen .camera-frame { height: 100%; margin: 0; }
+#camera-actions { flex-wrap: wrap; margin-block: 12px 6px; }
 .camera-settings { display: grid; gap: 7px; margin-bottom: 12px; }
 .camera-settings .field-row { flex-wrap: wrap; }
 .settings-section summary { cursor: pointer; font-weight: 700; }

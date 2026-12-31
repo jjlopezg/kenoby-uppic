@@ -21,6 +21,8 @@
   let session;
   let attempt = 0;
   let connecting = false;
+  let retryTimer;
+  let microphoneRetries = 0;
   let activeMode = "";
   let keyAvailable;
   checkbox.checked = Boolean(settings.enabled);
@@ -74,6 +76,7 @@
   }
 
   function stop(detail) {
+    clearTimeout(retryTimer);
     attempt++;
     connecting = false;
     const previous = session;
@@ -207,6 +210,7 @@
     if (!media?.getUserMedia || !window.AudioWorkletNode) {
       return status("off", "Abre el panel en 127.0.0.1 con un navegador compatible con AudioWorklet.");
     }
+    clearTimeout(retryTimer);
     connecting = true;
     const token = ++attempt;
     buttons(mode);
@@ -236,6 +240,7 @@
       if (!chosen || (settings.device && chosen.deviceId !== settings.device)) {
         throw new Error("Selecciona un micrófono disponible y vuelve a intentarlo.");
       }
+      microphoneRetries = 0;
       settings.device = chosen.deviceId;
       remember();
       selector.value = settings.device;
@@ -270,6 +275,11 @@
         const detail = error.name === "NotAllowedError" ? "El navegador no ha permitido el micrófono. Revisa el permiso del sitio y vuelve a calibrar." :
           ["NotFoundError", "OverconstrainedError"].includes(error.name) ? "micrófono desconectado" : error.message;
         stop(detail || "micrófono no disponible");
+        if (!mode && settings.enabled && microphoneRetries < 5 &&
+            ["NotFoundError", "OverconstrainedError", "NotReadableError", "AbortError"].includes(error.name)) {
+          microphoneRetries++;
+          retryTimer = setTimeout(() => start(), 3000);
+        }
       }
     } finally {
       if (token === attempt) connecting = false;
@@ -354,12 +364,14 @@
   });
 
   checkbox.addEventListener("change", () => {
+    microphoneRetries = 0;
     settings.enabled = checkbox.checked;
     remember();
     if (settings.enabled) start();
     else stop("apagado");
   });
   selector.addEventListener("change", () => {
+    microphoneRetries = 0;
     settings.device = selector.value;
     remember();
     stop("micrófono cambiado");
@@ -371,6 +383,7 @@
       if (settings.device && !inputs.some(device => device.deviceId === settings.device)) {
         stop("micrófono desconectado");
       } else if (settings.enabled && settings.device) {
+        microphoneRetries = 0;
         start();
       }
     } catch {}

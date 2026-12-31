@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 from .lighting import color, setting_value, slider
+from .outlet import reading
 
 ID = "miot"
 LABEL = "Xiaomi MIoT · IP y token"
@@ -247,3 +248,70 @@ def light_controls(config, change=None, secrets=None):
         if response.get("code") == 0 and response.get("value") in (0, 1):
             on = response["value"]
     return {"on": bool(on), "controls": controls}
+
+
+OUTLET_METERS = {
+    "electric-power": ("power", {"watt": 1, "w": 1, "mw": 0.001}),
+    "power-consumption": ("total", {"kwh": 1, "wh": 0.001}),
+    "voltage": ("voltage", {"volt": 1, "v": 1, "mv": 0.001}),
+    "electric-current": ("current", {"ampere": 1, "a": 1, "ma": 0.001}),
+}
+
+
+def outlet_meter_fields(spec, siid):
+    services = spec.get("services", [])
+    for service in services:
+        if service.get("iid") == siid:
+            break
+    else:
+        return {}
+    candidates = [service]
+    outlets = [item for item in services if spec_type(item, "service") in ("outlet", "switch")]
+    meters = [item for item in services if spec_type(item, "service") == "power-consumption"]
+    # A shared meter on a multi-outlet strip cannot be attributed to one socket.
+    if outlets == [service] and len(meters) == 1:
+        candidates.extend(meters)
+    fields = {}
+    for candidate in candidates:
+        iid = candidate.get("iid")
+        for field in candidate.get("properties", []):
+            definition = OUTLET_METERS.get(spec_type(field, "property"))
+            piid = field.get("iid")
+            if not definition or "read" not in (field.get("access") or []) or type(iid) is not int or type(piid) is not int:
+                continue
+            key, units = definition
+            factor = units.get(str(field.get("unit", "")).lower())
+            description = str(field.get("description", ""))
+            if scale := re.search(r"(?:^|[:：\s(])(\d+(?:\.\d+)?)\s*(kwh|wh|mw|w|mv|v|ma|a)\b", description, re.I):
+                if unit := units.get(scale[2].lower()):
+                    factor = float(scale[1]) * unit
+            if factor and reading(factor):
+                fields.setdefault(key, (iid, piid, factor))
+    return fields
+
+
+def plug_controls(config, change=None, secrets=None):
+    if change:
+        raise ValueError("Esta conexión solo ofrece encendido y apagado.")
+    from miio.exceptions import DeviceException
+
+    client = miot_client(config, secrets)
+    siid, piid = config["siid"], config["piid"]
+    result = client.get_property_by(siid, piid)[0]
+    on = result.get("value")
+    if result.get("code") != 0 or type(on) not in (bool, int) or on not in (0, 1):
+        raise ValueError("No se pudo leer el estado del enchufe Xiaomi.")
+    metrics = {}
+    try:
+        fields = outlet_meter_fields(model_spec(client.info().model), siid)
+    except (OSError, ValueError, KeyError, TypeError, DeviceException):
+        fields = {}
+    for key, (service, prop, factor) in fields.items():
+        try:
+            result = client.get_property_by(service, prop)[0]
+            value = result.get("value")
+            if result.get("code") == 0 and reading(value) and reading(value * factor):
+                metrics[key] = value * factor
+        except (DeviceException, IndexError):
+            continue
+    return {"on": bool(on), "controls": {}, "metrics": metrics}

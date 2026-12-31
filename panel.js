@@ -37,7 +37,7 @@ let current = saved?.current;
 let page = 0;
 let toastTimer;
 let pointerStart;
-let lightSwipeUntil = 0;
+let cardSwipeUntil = 0;
 let refreshing = false;
 
 function node(tag, name, content) {
@@ -207,22 +207,69 @@ function viewerURL(raw) {
 }
 
 function showCamera(camera) {
+  const dialog = $("camera");
   const view = $("camera-view");
+  const actions = $("camera-actions");
+  const status = $("camera-status");
   $("camera-title").textContent = camera.label;
   const url = viewerURL(camera.viewer);
-  if (panelMode === "demo") {
-    view.replaceChildren(node("p", "", "Visor simulado. Cambia a modo Real para ver la cámara."));
-  } else if (url) {
+  const demo = panelMode === "demo";
+  let playing = false;
+  const play = button("Detener directo", () => {
+    if (playing) {
+      playing = false;
+      view.replaceChildren(node("p", "", "Directo detenido."));
+      updateActions();
+    } else {
+      start();
+    }
+  });
+  const reload = button("Recargar", start, "quiet");
+  const fullscreen = button("Pantalla completa", async () => {
+    try {
+      await view.requestFullscreen();
+      status.textContent = "";
+    } catch {
+      status.textContent = "No se pudo abrir la pantalla completa.";
+    }
+  }, "quiet");
+
+  function updateActions() {
+    play.textContent = playing ? "Detener directo" : "Iniciar directo";
+    reload.hidden = demo || !playing;
+    fullscreen.hidden = demo || !playing || !document.fullscreenEnabled;
+    status.textContent = "";
+  }
+
+  function start() {
+    playing = true;
+    updateActions();
+    if (demo) {
+      view.replaceChildren(node("p", "", "Directo simulado · Modo Demo"));
+      return;
+    }
     const frame = node("iframe", "camera-frame");
     frame.title = camera.label;
     frame.allow = "autoplay; fullscreen";
     frame.referrerPolicy = "no-referrer";
     frame.src = url;
     view.replaceChildren(frame);
+  }
+
+  actions.replaceChildren();
+  status.textContent = "";
+  if (demo || url) {
+    actions.append(play, reload, fullscreen);
+    start();
   } else {
     view.replaceChildren(node("p", "", "Configura esta cámara en Ajustes → Dispositivos."));
   }
-  $("camera").showModal();
+  dialog.showModal();
+  dialog.addEventListener("close", () => {
+    view.replaceChildren();
+    actions.replaceChildren();
+    restoreCardFocus(camera.id);
+  }, { once: true });
 }
 
 function registerCameras() {
@@ -230,23 +277,44 @@ function registerCameras() {
   for (const camera of cameras) catalog.set(camera.id, { ...camera, kind: "camera", custom: true });
 }
 
-function showLight(card) {
-  const dialog = $("light-controls");
-  const fields = $("light-fields");
-  const output = $("light-status");
-  const endpoint = "/api/light";
+const energyMetrics = {
+  power: ["Potencia actual", "W"],
+  today: ["Consumo de hoy", "kWh"],
+  month: ["Consumo del mes", "kWh"],
+  total: ["Consumo acumulado", "kWh"],
+  since_reboot: ["Consumo desde el reinicio", "kWh"],
+  voltage: ["Tensión", "V"],
+  current: ["Corriente", "A"],
+};
+
+function restoreCardFocus(id) {
+  [...$("cards").querySelectorAll(".device-card-open")].find(button => button.dataset.id === id)?.focus();
+}
+
+function showDeviceControls(card) {
+  const dialog = $("device-controls");
+  const fields = $("device-fields");
+  const output = $("device-status");
+  const energy = $("device-energy");
+  const refreshEnergy = $("refresh-energy");
+  const light = card.kind === "light";
+  const endpoint = light ? "/api/light" : "/api/plug";
+  const noun = light ? "luz" : "enchufe";
   const path = endpoint + "?id=" + encodeURIComponent(card.id);
-  const labels = { brightness: "Brillo", temperature: "Temperatura de color", color: "Color", effect: "Efecto" };
+  const labels = light ? { brightness: "Brillo", temperature: "Temperatura de color", color: "Color", effect: "Efecto" } :
+    { auto_off: "Apagado automático", auto_off_minutes: "Apagar tras (minutos)", led: "Indicador LED" };
   let state;
   let busy = false;
-  $("light-title").textContent = card.label;
+  $("device-title").textContent = card.label;
   fields.replaceChildren();
+  energy.hidden = true;
+  refreshEnergy.onclick = () => update();
   output.textContent = "";
   dialog.showModal();
   let open = true;
   dialog.addEventListener("close", () => {
     open = false;
-    [...$("cards").querySelectorAll(".light-card-open")].find(button => button.dataset.id === card.id)?.focus();
+    restoreCardFocus(card.id);
   }, { once: true });
 
   function setCardPower(on) {
@@ -257,16 +325,16 @@ function showLight(card) {
   function paint() {
     if (!open || !dialog.open || !state) return;
     const focus = fields.contains(document.activeElement) ? document.activeElement.id : "";
-    const power = button(state.on ? "Apagar luz" : "Encender luz", () => update(null));
-    power.id = "light-power";
+    const power = button((state.on ? "Apagar " : "Encender ") + noun, () => update(null));
+    power.id = card.kind + "-power";
     power.disabled = busy || state.on == null;
     fields.replaceChildren(power);
     for (const [setting, info] of Object.entries(state.controls)) {
       if (!labels[setting]) continue;
-      const wrapper = node("div", "light-setting");
+      const wrapper = node("div", "device-setting");
       const label = node("label", "", labels[setting]);
       const control = node(info.options ? "select" : "input");
-      control.id = "light-" + setting;
+      control.id = card.kind + "-" + setting;
       label.htmlFor = control.id;
       control.disabled = busy;
       wrapper.append(label);
@@ -276,6 +344,15 @@ function showLight(card) {
         control.value = info.value ?? "";
       } else if (setting === "color") {
         control.type = "color";
+        control.value = info.value;
+      } else if (info.type === "toggle") {
+        control.type = "checkbox";
+        control.checked = info.value;
+      } else if (info.type === "number") {
+        control.type = "number";
+        control.min = info.min;
+        control.max = info.max;
+        control.step = 1;
         control.value = info.value;
       } else {
         control.type = "range";
@@ -291,12 +368,32 @@ function showLight(card) {
         wrapper.append(displayed);
       }
       control.addEventListener("change", () => {
+        if (control.type === "checkbox") return update({ setting, value: control.checked });
+        if (control.type === "number") {
+          if (!control.value || !control.reportValidity()) {
+            control.value = info.value;
+            return;
+          }
+          return update({ setting, value: control.valueAsNumber });
+        }
         if (control.type !== "range" && !control.value) return;
         update({ setting, value: control.type === "range" ? Number(control.value) : control.value });
       });
       wrapper.append(control);
       fields.append(wrapper);
     }
+    const readings = [];
+    for (const [key, [label, unit]] of Object.entries(energyMetrics)) {
+      const value = state.metrics?.[key];
+      if (!Number.isFinite(value)) continue;
+      const row = node("div");
+      const formatted = value.toLocaleString("es-ES", { maximumFractionDigits: unit === "kWh" || unit === "A" ? 3 : 1 });
+      row.append(node("dt", "", label), node("dd", "", formatted + " " + unit));
+      readings.push(row);
+    }
+    $("energy-readings").replaceChildren(...readings);
+    energy.hidden = readings.length === 0;
+    refreshEnergy.disabled = busy;
     if (focus) document.getElementById(focus)?.focus();
   }
 
@@ -305,7 +402,8 @@ function showLight(card) {
     busy = true;
     pending.add(card.id);
     for (const field of fields.querySelectorAll("button, input, select")) field.disabled = true;
-    output.textContent = change === undefined ? "Consultando la bombilla…" : "Aplicando ajuste…";
+    refreshEnergy.disabled = true;
+    output.textContent = change === undefined ? "Consultando dispositivo…" : "Aplicando ajuste…";
     try {
       if (change === null) {
         const power = await request("/api/power", { id: card.id, on: !state.on });
@@ -315,7 +413,7 @@ function showLight(card) {
       state = change ? await request(endpoint, { id: card.id, ...change }) : await request(path);
       setCardPower(state.on);
       if (open && dialog.open) {
-        output.textContent = state.on == null ? "Configura esta luz desde Ajustes → Dispositivos." :
+        output.textContent = state.on == null ? "Configura el dispositivo en Ajustes → Dispositivos." :
           state.demo ? "Modo Demo" : "";
       }
     } catch (error) {
@@ -336,22 +434,27 @@ function renderCard(card) {
   if (card.kind === "scene") return renderSceneCard(tile, card);
   const glyph = icon(card.kind === "app" ? shortcutTargets[card.app][1] : card.kind, "device-icon");
   const title = node("span", "card-title", card.label);
-  if (card.kind === "light") {
+  const camera = card.kind === "camera";
+  if (camera || card.kind === "light" || card.kind === "plug") {
     const open = button("", event => {
-      if (event.detail === 0 || performance.now() >= lightSwipeUntil) showLight(card);
-    }, "light-card-open");
+      if (event.detail === 0 || performance.now() >= cardSwipeUntil) {
+        if (camera) showCamera(card);
+        else showDeviceControls(card);
+      }
+    }, "device-card-open");
     open.dataset.id = card.id;
     open.setAttribute("aria-haspopup", "dialog");
     open.setAttribute("aria-label", "Controles de " + card.label);
     open.disabled = pending.has(card.id);
     open.append(glyph, title);
+    if (camera) open.append(node("span", "card-open", "Ver directo"));
     tile.append(open);
   } else {
     tile.append(glyph, title);
   }
-  if (card.kind === "camera" || card.kind === "app") {
-    tile.append(button(card.kind === "camera" ? "Ver directo" : "Abrir",
-      () => card.kind === "camera" ? showCamera(card) : launch(card.app), "card-open"));
+  if (camera) return tile;
+  if (card.kind === "app") {
+    tile.append(button("Abrir", () => launch(card.app), "card-open"));
     return tile;
   }
   const toggle = button("", () => changePower(card), "switch");
@@ -528,7 +631,7 @@ function showSettingsSection(id) {
     focus?.focus();
   }
   dialog.dispatchEvent(new CustomEvent("settingssectionchange", { detail: settingsSection }));
-  if (id === "wifi-settings") refreshWifi();
+  if (id === "wifi-settings") refreshConnectionSettings();
   if (id === "device-settings") refreshDevices();
   if (id === "integration-settings") refreshIntegrations();
   if (id === "sensor-settings") renderSensorSettings();
@@ -624,7 +727,13 @@ function renderShortcutSettings(id = "") {
 async function refreshNetwork() {
   let status = {};
   try { status = await request("/api/network"); } catch {}
-  const descriptions = [["wifi", "Wi-Fi"], ["ethernet", "Ethernet"]].map(([key, label]) => {
+  paintNetworkIndicators(status);
+}
+
+const networkTypes = [["wifi", "Wi-Fi"], ["ethernet", "LAN (Ethernet)"]];
+
+function paintNetworkIndicators(status) {
+  const descriptions = networkTypes.map(([key, label]) => {
     const indicator = $(`network-${key}`);
     const connected = status[key];
     indicator.dataset.state = connected === true ? "on" : connected === false ? "off" : "unknown";
@@ -758,12 +867,12 @@ function addHostDiscovery(plugin, host) {
 function connectDevice(plugin, device = {}, editing = false, goBack) {
   const { demo, connections } = integrationState;
   const camera = plugin.kind === "camera";
-  const requireTest = !editing || device.replacementDriver === plugin.id;
+  const requireTest = !editing || Boolean(device.verifyConnection || device.modeChange || device.replacementDriver === plugin.id);
   const demoNotice = panelMode === "demo" ? "Cambia a modo Real para guardar la conexión." : "";
   showDeviceStep("connect", editing);
   if (goBack) setSettingsBack("Volver a la ficha del dispositivo", goBack);
   const section = $("device-connect");
-  const heading = node("h2", "", (editing ? "Editar " : "Conectar con ") + plugin.label);
+  const heading = node("h2", "", (editing && !device.modeChange ? "Editar " : "Conectar con ") + plugin.label);
   const form = node("form", "camera-settings");
   const name = appendIntegrationField(form, { id: "label", label: camera ? "Nombre de la cámara" : "Nombre del dispositivo", maxLength: 45 },
     "connect", device.label ?? "").control;
@@ -780,13 +889,13 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
   let profile;
   const controls = new Map();
   if (plugin.connectionDriver) {
-    const direct = camera ? "Usar URL del visor" : editing ? "Credencial del dispositivo" : "Configurar en este dispositivo";
+    const direct = camera ? "Usar URL del visor" : requireTest ? "Configurar en este dispositivo" : "Credencial del dispositivo";
     const options = [["", direct],
       ...profiles.map(item => [item.id, item.label])];
     profile = appendIntegrationField(form, { id: "connection_id", label: "Conexión", options },
       "connect", device.connection_id ?? "").control;
     profile.required = false;
-    if ((plugin.browse || camera) && !editing && profiles.length) profile.value = profiles[0].id;
+    if ((plugin.browse || camera) && requireTest && profiles.length) profile.value = profiles[0].id;
   }
   const advanced = node("details");
   advanced.append(node("summary", "", "Configuración avanzada"));
@@ -796,7 +905,9 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
     const target = field.advanced ? advancedFields : form;
     const secret = field.secret || field.type === "password";
     const value = secret ? "" : device[field.id] ?? "";
-    const input = appendIntegrationField(target, field, "connect", value);
+    const fixedKind = device.modeChange && device.kind !== "device" && field.id === "kind";
+    const descriptor = fixedKind ? { ...field, options: field.options.filter(([kind]) => kind === device.kind) } : field;
+    const input = appendIntegrationField(target, descriptor, "connect", value);
     if (demo && field.realOnly) input.control.placeholder = "No se utiliza una credencial real en la demo";
     controls.set(field.id, { ...input, secret, field });
     if (field.discover && plugin.discovery) addHostDiscovery(plugin, input);
@@ -831,7 +942,8 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
   function payload() {
     const data = Object.fromEntries(new FormData(form));
     delete data.placement;
-    return { ...data, plugin: plugin.id, ...(editing ? { id: device.id } : {}) };
+    return { ...data, plugin: plugin.id, ...(editing ? { id: device.id } : {}),
+      ...(device.modeChange ? { previous_driver: device.modeChange.driver } : {}) };
   }
   function updateConnection() {
     const selected = profiles.find(item => item.id === profile?.value);
@@ -903,7 +1015,9 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
         const apply = choice => {
           for (const [id, value] of Object.entries(choice.values)) {
             const input = controls.get(id);
-            if (input && !input.secret) input.control.value = String(value);
+            if (input && !input.secret && !(device.modeChange && device.kind !== "device" && id === "kind")) {
+              input.control.value = String(value);
+            }
           }
           changed();
           choices.replaceChildren();
@@ -1171,10 +1285,46 @@ function editSavedDevice(device, editButton) {
   if (!device.plugin) details.push(device.replacementDriver ? "Pendiente de conectar por IP" : "Sin integración");
   section.replaceChildren(node("h2", "", device.label),
     node("p", "", [...new Set(details.filter(Boolean))].join(" · ")), form);
-  const plugin = device.plugin ?? integrationState.plugins.find(item => item.id === device.replacementDriver);
-  if (plugin) section.append(button(device.replacementDriver ? "Conectar por IP y token" : "Configurar conexión", () =>
-    connectDevice(plugin, device, true, () => editSavedDevice(device, editButton)), "quiet"));
+  const reopen = () => editSavedDevice(device, editButton);
+  const currentDriver = device.plugin?.id ?? device.driver;
+  const modes = integrationState.plugins.filter(plugin => plugin.id !== currentDriver &&
+    ((plugin.deviceKinds ?? [plugin.kind]).includes(device.kind) || (device.kind === "device" && !plugin.view)));
+  const modeActions = node("div", "device-editor-actions");
+  if (device.plugin) {
+    const changeWithinPlugin = !modes.length && Boolean(device.plugin.connectionDriver);
+    const label = changeWithinPlugin ? "Cambiar modo de conexión" : "Configurar conexión";
+    modeActions.append(button(label, () => connectDevice(device.plugin,
+      { ...device, verifyConnection: changeWithinPlugin }, true, reopen), "quiet"));
+  }
+  if (modes.length) modeActions.append(button("Cambiar modo de conexión", () =>
+    chooseDeviceMode(device, modes, reopen), "quiet"));
+  if (modeActions.children.length) section.append(modeActions);
   name.focus();
+}
+
+function chooseDeviceMode(device, modes, goBack) {
+  const section = $("device-connect");
+  const form = node("form", "device-add-option");
+  const { control: mode } = appendIntegrationField(form, {
+    id: "mode", label: "Nuevo modo", options: [["", "Selecciona un modo de conexión"],
+      ...modes.map(plugin => [plugin.id, plugin.label])],
+  }, "device");
+  const submit = node("button", "", "Continuar");
+  submit.type = "submit";
+  form.append(submit);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const plugin = modes.find(item => item.id === mode.value);
+    if (!plugin) return;
+    connectDevice(plugin, {
+      id: device.id, label: device.label, kind: device.kind,
+      modeChange: { driver: device.plugin?.id ?? device.driver ?? null },
+    }, true, () => chooseDeviceMode(device, modes, goBack));
+    setSettingsBack("Volver a los modos de conexión", () => chooseDeviceMode(device, modes, goBack));
+  });
+  section.replaceChildren(node("h2", "", "Cambiar modo de conexión"), form);
+  setSettingsBack("Volver a la ficha del dispositivo", goBack);
+  mode.focus();
 }
 
 function editConnection(provider, existing) {
@@ -1395,31 +1545,85 @@ $("delete-space").addEventListener("click", () => {
   renderSettings();
 });
 
-$("camera").addEventListener("close", () => $("camera-view").replaceChildren());
+
+async function refreshConnectionSettings() {
+  const control = $("refresh-network");
+  if (control.disabled) return;
+  control.disabled = true;
+  const output = $("network-status");
+  try {
+    const data = await request("/api/network?details=1");
+    paintNetworkIndicators(data);
+    const groups = networkTypes.map(([key, label]) => {
+      const group = node("section", "network-interface-group");
+      const title = node("h2");
+      title.append(icon(key), label);
+      group.append(title);
+      const items = data.interfaces?.[key] ?? [];
+      if (!items.length) group.append(node("p", "", data.available ? "Sin adaptador detectado" : "Estado no disponible"));
+      for (const item of items) {
+        const row = node("div", "network-interface");
+        row.dataset.state = item.state;
+        const states = { on: "Conectada", off: "Desconectada", busy: "Conectando…", unknown: "Estado desconocido" };
+        row.append(node("p", "network-link-state", item.name + " · " + states[item.state]));
+        if (item.connection) row.append(node("p", "", item.connection));
+        if (item.addresses?.length) {
+          const addresses = node("dl", "network-addresses");
+          for (const address of item.addresses) {
+            addresses.append(node("dt", "", address.includes(":") ? "IPv6" : "IPv4"), node("dd", "", address));
+          }
+          row.append(addresses);
+        } else {
+          row.append(node("p", "", item.addresses === null ? "IP no disponible" : "Sin dirección IP"));
+        }
+        group.append(row);
+      }
+      return group;
+    });
+    $("network-interfaces").replaceChildren(...groups);
+    output.textContent = panelMode === "demo" ? "Direcciones simuladas · Modo Demo" : "";
+  } catch (error) {
+    output.textContent = error.message;
+  } finally {
+    control.disabled = false;
+  }
+  await refreshWifi();
+}
 
 async function refreshWifi(scan = false) {
+  if ($("refresh-wifi").disabled) return;
   $("refresh-wifi").disabled = true;
-  $("wifi-networks").replaceChildren();
   $("wifi-status").textContent = scan ? "Buscando redes…" : "Consultando Wi-Fi…";
   try {
     const { networks } = await request(scan ? "/api/wifi/scan" : "/api/wifi", scan ? {} : undefined);
-    const connected = networks.find(network => network.active);
-    $("wifi-status").textContent = connected ? `Conectado a ${connected.name}` : "Wi-Fi sin conexión";
-    $("wifi-networks").replaceChildren(...networks.map(network =>
-      node("li", "", `${network.name} · ${network.signal} %${network.active ? " · Conectada" : ""}`)));
+    $("wifi-status").textContent = networks.length ? "" : "No se encontraron redes Wi-Fi.";
+    $("wifi-networks").replaceChildren(...networks.map(network => {
+      const row = node("li");
+      row.append(node("span", "", network.name),
+        node("span", "", `${network.active ? "Conectada · " : ""}${network.signal} %`));
+      return row;
+    }));
   } catch (error) {
     $("wifi-status").textContent = error.message;
   } finally {
     $("refresh-wifi").disabled = false;
   }
 }
+$("refresh-network").addEventListener("click", refreshConnectionSettings);
 $("refresh-wifi").addEventListener("click", () => refreshWifi(true));
-$("manage-wifi").addEventListener("click", async () => {
+window.addEventListener("focus", () => {
+  if ($("settings").open && settingsSection === "wifi-settings") refreshConnectionSettings();
+});
+$("manage-wifi").addEventListener("click", async event => {
+  const control = event.currentTarget;
+  control.disabled = true;
   try {
     await request("/api/launch", { app: "wifi" });
-    $("wifi-status").textContent = "Gestor de conexiones solicitado. Actualiza la lista al volver.";
+    $("network-status").textContent = panelMode === "demo" ? "Gestor de conexiones simulado." : "Gestor de conexiones abierto.";
   } catch (error) {
-    $("wifi-status").textContent = error.message;
+    $("network-status").textContent = error.message;
+  } finally {
+    control.disabled = false;
   }
 });
 
@@ -1470,7 +1674,7 @@ document.addEventListener("keydown", event => {
 });
 $("workspace").addEventListener("pointerdown", event => {
   const control = event.target.closest("button");
-  if (event.isPrimary && event.pointerType !== "mouse" && (!control || control.matches(".light-card-open"))) {
+  if (event.isPrimary && event.pointerType !== "mouse" && (!control || control.matches(".device-card-open"))) {
     pointerStart = { x: event.clientX, y: event.clientY };
   }
 });
@@ -1480,7 +1684,7 @@ $("workspace").addEventListener("pointerup", event => {
   const dy = event.clientY - pointerStart.y;
   pointerStart = undefined;
   if (Math.abs(dx) >= 45 && Math.abs(dx) > Math.abs(dy) * 1.3) {
-    lightSwipeUntil = performance.now() + 300;
+    cardSwipeUntil = performance.now() + 300;
     selectPage(dx < 0 ? page + 1 : page - 1);
   }
 });

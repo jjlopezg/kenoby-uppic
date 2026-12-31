@@ -9,6 +9,19 @@ from panel import Panel
 
 
 class XiaomiTests(unittest.TestCase):
+    def test_plug_meter_maps_only_known_units_to_the_correct_outlet(self):
+        outlet = {"iid": 2, "type": "urn:miot-spec-v2:service:outlet:1", "properties": []}
+        meter = {"iid": 3, "type": "urn:miot-spec-v2:service:power-consumption:1", "properties": [
+            {"iid": 1, "type": "urn:miot-spec-v2:property:electric-power:1", "access": ["read"],
+             "unit": "watt", "description": "Power (0.1W)"},
+            {"iid": 2, "type": "urn:miot-spec-v2:property:power-consumption:1", "access": ["read"],
+             "unit": "none", "description": "Power Consumption Unit:0.001kwh"},
+            {"iid": 3, "type": "urn:miot-spec-v2:property:voltage:1", "access": ["read"], "unit": "none"},
+        ]}
+        self.assertEqual(miot.outlet_meter_fields({"services": [outlet, meter]}, 2),
+                         {"power": (3, 1, 0.1), "total": (3, 2, 0.001)})
+        self.assertEqual(miot.outlet_meter_fields({"services": [outlet, meter, {**outlet, "iid": 4}]}, 2), {})
+
     def test_light_controls_use_only_verified_properties_of_selected_service(self):
         config = {"siid": 2, "piid": 1}
         brightness = {"iid": 3, "type": "urn:miot-spec-v2:property:brightness:0000000D",

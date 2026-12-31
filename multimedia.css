@@ -25,7 +25,10 @@
 #media[data-source="local"] { --accent: #b6abff; }
 #media[data-source="favorites"] { --accent: #ffd273; }
 .media-header, .media-actions, #media-playing { display: flex; align-items: center; gap: 9px; }
-#media-title { margin: 0 auto 0 0; font-size: 25px; letter-spacing: -.03em; }
+.media-header { justify-content: space-between; }
+.media-heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
+#media-title { margin: 0; font-size: 25px; letter-spacing: -.03em; }
+#media .media-nav-button { flex: none; width: 42px; height: 42px; padding: 8px; }
 #media .icon { width: 21px; height: 21px; }
 #media-sources { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; flex: none; }
 #media-sources button {
@@ -98,7 +101,7 @@
 #media-track { flex: 1; font-size: 14px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #media-audio { width: min(42vw, 380px); height: 44px; color-scheme: dark; }
 #media-embed { display: flex; flex-direction: column; height: 100%; min-height: 256px; gap: 8px; }
-#media-embed .media-actions { justify-content: space-between; padding-right: 12px; }
+#media-embed .media-actions { justify-content: flex-end; padding-right: 12px; }
 #media-frame { flex: 1; min-height: 200px; }
 #media-frame iframe { width: 100%; height: 100%; display: block; border: 0; }
 @media (max-width: 1000px) { #media { border-radius: 0; } }
@@ -107,7 +110,6 @@
   .media-open { padding: 8px 10px; }
   #media-title { font-size: 19px; }
   #media button { font-size: 13px; padding: 7px 9px; }
-  #media-return .icon { display: none; }
   #media-source { grid-template-columns: minmax(0, 1fr); align-content: start; }
   .media-intro { display: grid; grid-template-columns: 58px 1fr; gap: 4px 12px; text-align: left; }
   #media[data-source="radio"] .media-intro { grid-template-columns: 1fr; }
