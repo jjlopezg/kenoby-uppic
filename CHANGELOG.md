@@ -1,5 +1,10 @@
 # Historial de versiones
 
+## 0.1.9
+
+- **Bluetooth.** Upic puede detectar y probar el reloj Xiaomi LYWSD02MMC (`miaomiaoce.sensor_ht.o2`) con el adaptador Bluetooth del PC en Windows. En Raspberry Pi OS, la lectura usa BlueZ.
+- **Sensores.** Ajustes muestra las lecturas elegidas para la cabecera con las opciones **Añadir lectura**, **Editar** y **Quitar**. La cabecera muestra las lecturas que se guardan desde esa ficha.
+
 ## 0.1.8
 
 - **Cámaras.** Ajustes → Integraciones permite instalar y arrancar go2rtc en Raspberry Pi OS, abrir su configuración y añadir una cámara en Upic. El flujo se puede probar con un visor simulado.
