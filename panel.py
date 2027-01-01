@@ -331,14 +331,15 @@ class Panel:
 
     @property
     def sensors(self):
-        fixed = [sensor for sensor in self.config["sensors"] if self.demo or not sensor.get("demo_only")]
+        fixed = [sensor for sensor in self.config["sensors"]
+                 if self.demo or (sensor.get("driver") and not sensor.get("demo_only"))]
         with self.config_lock:
             devices = [item for item in self.devices.values() if item.get("driver") == xiaomi_ble.ID]
         return fixed + [
             {"id": f"{device['id']}:{metric}", "label": f"{device['label']} · {caption}", "unit": unit,
              "icon": icon, "driver": xiaomi_ble.ID, "device_id": device["id"], "metric": metric,
              "address": device["address"], "history_key": f"{device['id']}:{device['address']}:{metric}",
-             "demo_value": xiaomi_ble.DEMO_VALUES[metric], "show_in_header": metric != "battery"}
+             "demo_value": xiaomi_ble.DEMO_VALUES[metric], "show_in_header": False}
             for device in devices for metric, (caption, unit, icon) in xiaomi_ble.METRICS.items()
             if metric != "battery" or metric in device.get("measurements", ())
         ]

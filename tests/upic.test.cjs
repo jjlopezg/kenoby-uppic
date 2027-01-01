@@ -8,6 +8,62 @@ const path = require("node:path");
 const { chromium } = require("playwright");
 const Upic = require("../upic.js");
 
+test("La cabecera muestra solo las lecturas que se guardan en Ajustes", { timeout: 20000 }, async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), "upic-header-sensors-"));
+  const config = path.join(directory, "config.json");
+  await writeFile(path.join(directory, "readings.json"), '{"temperature":15.5,"humidity":42}');
+  await writeFile(config, JSON.stringify({ devices: [], sensors: [
+    { id: "exterior", label: "Exterior", unit: "°C", icon: "cloud", demo_value: 10 },
+    { id: "temperature", label: "Salón · Temperatura", unit: "°C", icon: "home",
+      driver: "json", file: "readings.json", key: "temperature" },
+    { id: "humidity", label: "Salón · Humedad", unit: "%", icon: "drop",
+      driver: "json", file: "readings.json", key: "humidity" },
+  ] }));
+  const server = spawn(process.env.PYTHON || "python", ["-B", "panel.py", "--config", config, "--port", "0"],
+    { cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    const closed = once(server, "close");
+    if (server.kill()) await closed;
+    for (const name of ["config.json", "readings.json", ".sensor-history.sqlite3", ".sensor-history.sqlite3-journal"]) {
+      await rm(path.join(directory, name), { force: true });
+    }
+    await rmdir(directory);
+  });
+  const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
+  const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+  const openSensors = async () => {
+    await page.tap("#home-menu");
+    await page.tap("#open-settings");
+    await page.tap('[data-section="sensor-settings"]');
+    await page.locator("#add-header-sensor").waitFor();
+  };
+  await page.goto(base);
+  await openSensors();
+  assert.equal(await page.locator("#sensors button").count(), 0);
+  assert.equal(await page.locator("#sensor-form").isVisible(), false);
+  await page.tap("#add-header-sensor");
+  await page.locator('#header-sensor-source option[value="temperature"]').waitFor({ state: "attached" });
+  assert.deepEqual(await page.locator("#header-sensor-source option").evaluateAll(options =>
+    options.map(option => option.value)), ["", "temperature", "humidity"]);
+  await page.selectOption("#header-sensor-source", "temperature");
+  await page.tap("#save-header-sensor");
+  await page.reload();
+  await page.locator("#sensors button").getByText("15,5 °C").waitFor();
+  assert.equal(await page.locator("#sensors button").count(), 1);
+  await openSensors();
+  await page.getByRole("button", { name: "Editar Salón · Temperatura" }).tap();
+  assert.equal(await page.inputValue("#header-sensor-source"), "temperature");
+  await page.fill("#header-sensor-name", "Temperatura del salón");
+  await page.tap("#save-header-sensor");
+  await page.getByRole("button", { name: "Quitar Temperatura del salón" }).tap();
+  await page.reload();
+  await openSensors();
+  assert.equal(await page.locator("#sensors button").count(), 0);
+});
+
 test("Instala go2rtc simulado en modo Real y guarda la cámara", { timeout: 20000 }, async t => {
   const directory = await mkdtemp(path.join(tmpdir(), "upic-go2rtc-browser-"));
   const config = path.join(directory, "config.json");

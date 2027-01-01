@@ -33,7 +33,8 @@ const defaultShortcuts = ["ictest", "youtube", "browser"].map(app => ({
 }));
 const savedShortcuts = saved?.shortcuts ?? [];
 let shortcuts = saved?.dockCustomized ? savedShortcuts : [...defaultShortcuts, ...savedShortcuts];
-let headerSensors = Array.isArray(saved?.headerSensors) ? saved.headerSensors : null;
+let headerSensors = Array.isArray(saved?.headerSensors) ? saved.headerSensors : [];
+let editingHeaderSensor = "";
 let alarms = saved?.alarms ?? [];
 let calendarEvents = saved?.calendarEvents ?? [];
 let sceneItems = Array.isArray(saved?.sceneItems) ? saved.sceneItems : [];
@@ -190,15 +191,9 @@ function renderSpaces() {
   $("spaces").querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
-function visibleSensors() {
-  return headerSensors ?? [...sensorSources]
-    .filter(([, sensor]) => sensor.show_in_header !== false)
-    .map(([source]) => ({ id: source, source, label: "", icon: "" }));
-}
-
 function renderSensors() {
   const container = $("sensors");
-  const entries = visibleSensors().map(entry => {
+  const entries = headerSensors.filter(entry => sensorSources.has(entry.source)).map(entry => {
     const sensor = sensorSources.get(entry.source);
     return { ...entry, sensor, label: entry.label || sensor?.label || "Sensor no disponible",
       glyph: entry.icon || sensor?.icon || "device" };
@@ -226,13 +221,53 @@ function renderSensors() {
   if (typeof sensorHistory !== "undefined") sensorHistory.updateSensors(sensorSources);
 }
 
-function renderSensorSettings(id = "") {
-  const entries = visibleSensors();
-  const entry = entries.find(item => item.id === id);
-  const select = $("header-sensor-select");
-  select.replaceChildren(new Option("Añadir una lectura", ""), ...entries.map(item =>
-    new Option(item.label || sensorSources.get(item.source)?.label || "Sensor no disponible", item.id)));
-  select.value = entry?.id ?? "";
+function renderSensorList() {
+  $("header-sensor-empty").hidden = headerSensors.length > 0;
+  $("header-sensor-list").replaceChildren(...headerSensors.map(entry => {
+    const sensor = sensorSources.get(entry.source);
+    const label = entry.label || sensor?.label || "Sensor no disponible";
+    const row = node("li", "device-row");
+    const badge = node("span", "device-row-icon");
+    badge.append(icon(entry.icon || sensor?.icon || "device"));
+    const info = node("div", "device-row-info");
+    info.append(node("strong", "", label));
+    if (!sensor || sensor.label !== label) info.append(node("small", "", sensor?.label || "Origen no disponible"));
+    const actions = node("div", "device-row-actions");
+    const edit = button("Editar", () => openSensorEditor(entry), "quiet");
+    const remove = button("Quitar", () => {
+      headerSensors = headerSensors.filter(item => item.id !== entry.id);
+      persist();
+      renderSensors();
+      renderSensorList();
+      $("add-header-sensor").focus();
+      $("header-sensor-message").textContent = "Lectura retirada de la cabecera.";
+    }, "quiet");
+    edit.setAttribute("aria-label", "Editar " + label);
+    remove.setAttribute("aria-label", "Quitar " + label);
+    actions.append(edit, remove);
+    row.append(badge, info, actions);
+    return row;
+  }));
+}
+
+function renderSensorSettings() {
+  $("header-sensor-overview").hidden = false;
+  $("sensor-form").hidden = true;
+  $("settings-title").textContent = "Sensores";
+  $("header-sensor-message").textContent = "";
+  setSettingsBack();
+  renderSensorList();
+}
+
+function openSensorEditor(entry) {
+  editingHeaderSensor = entry?.id ?? "";
+  $("header-sensor-overview").hidden = true;
+  $("sensor-form").hidden = false;
+  $("settings-title").textContent = entry ? "Editar lectura" : "Añadir lectura";
+  setSettingsBack("Volver a Sensores", () => {
+    renderSensorSettings();
+    $("add-header-sensor").focus();
+  });
   const source = $("header-sensor-source");
   source.replaceChildren(new Option("Selecciona un sensor", ""), ...[...sensorSources].map(([key, sensor]) =>
     new Option(`${sensor.label} · ${sensor.unit}`, key)));
@@ -240,12 +275,12 @@ function renderSensorSettings(id = "") {
   $("header-sensor-name").value = entry?.label ?? "";
   $("header-sensor-name").placeholder = sensorSources.get(source.value)?.label ?? "";
   $("header-sensor-icon").value = entry?.icon ?? "";
-  $("delete-header-sensor").disabled = !entry;
   $("save-header-sensor").disabled = !sensorSources.size;
   $("header-sensor-message").textContent = sensorSources.size ? "" : "No hay sensores disponibles.";
+  source.focus();
 }
 
-$("header-sensor-select").addEventListener("change", event => renderSensorSettings(event.target.value));
+$("add-header-sensor").addEventListener("click", () => openSensorEditor());
 $("header-sensor-source").addEventListener("change", event => {
   $("header-sensor-name").placeholder = sensorSources.get(event.target.value)?.label ?? "";
 });
@@ -253,26 +288,17 @@ $("sensor-form").addEventListener("submit", event => {
   event.preventDefault();
   const source = $("header-sensor-source").value;
   if (!sensorSources.has(source)) return;
-  const id = $("header-sensor-select").value;
+  const id = editingHeaderSensor;
   const entry = {
     id: id || crypto.randomUUID(), source, label: $("header-sensor-name").value.trim(),
     icon: $("header-sensor-icon").value,
   };
-  const entries = visibleSensors();
-  headerSensors = id ? entries.map(item => item.id === id ? entry : item) : [...entries, entry];
-  persist();
-  renderSensors();
-  renderSensorSettings(entry.id);
-  $("header-sensor-message").textContent = "Lectura guardada.";
-});
-$("delete-header-sensor").addEventListener("click", () => {
-  const id = $("header-sensor-select").value;
-  if (!id) return;
-  headerSensors = visibleSensors().filter(item => item.id !== id);
+  headerSensors = id ? headerSensors.map(item => item.id === id ? entry : item) : [...headerSensors, entry];
   persist();
   renderSensors();
   renderSensorSettings();
-  $("header-sensor-message").textContent = "Lectura retirada de la cabecera.";
+  $("add-header-sensor").focus();
+  $("header-sensor-message").textContent = "Lectura guardada.";
 });
 
 function viewerURL(raw) {
@@ -826,7 +852,10 @@ async function refresh() {
     sensorSources = new Map(result.sensors.map((sensor, index) =>
       [sensor.id || `sensor:${sensor.label}:${index}`, sensor]));
     renderSensors();
-    if (!hadSources && !$("sensor-settings").hidden) renderSensorSettings();
+    if (!hadSources && sensorSources.size && !$("sensor-settings").hidden) {
+      if ($("sensor-form").hidden) renderSensorList();
+      else openSensorEditor(headerSensors.find(entry => entry.id === editingHeaderSensor));
+    }
     if (!$("scene-settings").hidden) refreshSceneChoices();
     if (!$("spaces").children.length) renderSpaces();
     renderCards();
@@ -1069,7 +1098,8 @@ async function refreshBluetoothDevices() {
     paintBluetoothStatus(data);
     $("manage-bluetooth").disabled = !data.manager;
     const status = !data.available ? "No se detectó un adaptador Bluetooth." : !data.powered ? "Bluetooth apagado." :
-      data.devices.length ? "Dispositivos emparejados" : "No hay dispositivos Bluetooth emparejados.";
+      !data.manager && !data.devices.length ? "Puedes buscar sensores desde Añadir dispositivo." :
+        data.devices.length ? "Dispositivos emparejados" : "No hay dispositivos Bluetooth emparejados.";
     $("bluetooth-status").textContent = [status, data.demo ? "Modo Demo" : ""].filter(Boolean).join(" · ");
     $("bluetooth-devices").replaceChildren(...data.devices.map(device => {
       const row = node("li", "device-row");
@@ -1215,12 +1245,12 @@ function addHostDiscovery(plugin, host, field) {
           host.control.focus();
         }, "quiet");
         select.setAttribute("aria-label", (bluetooth ? "Seleccionar sensor " : "Usar IP ") + address);
-        row.append(node("span", "", [address, device.model].filter(Boolean).join(" · ")), select);
+        row.append(node("span", "", [address, device.model, device.miotModel].filter(Boolean).join(" · ")), select);
         results.append(row);
       }
       status.textContent = unavailable.length ? "La búsqueda de este protocolo no está disponible en este equipo." :
         devices.length ? (bluetooth ? "Selecciona el sensor que quieres configurar." : "Elige la IP del equipo que quieres configurar.") :
-          bluetooth ? "No se detectaron relojes Xiaomi. Acerca el sensor a la Pi y vuelve a buscar." :
+          bluetooth ? "No se detectaron sensores Xiaomi. Acerca el sensor al equipo que ejecuta Upic y vuelve a buscar." :
             "Sin respuestas. Comprueba que el equipo esté encendido y en la misma red, o introduce su IP.";
     } catch (error) {
       status.textContent = error.message;

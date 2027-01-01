@@ -88,7 +88,7 @@ class SavedDevicesTests(unittest.TestCase):
                 garage.card_controls(config, secrets)
 
     def test_bluetooth_indicator_detects_adapter_and_paired_connections(self):
-        with patch.object(bluetooth, "command", side_effect=[
+        with patch.object(bluetooth.sys, "platform", "linux"), patch.object(bluetooth, "command", side_effect=[
             "Controller AA:BB:CC:00:00:01 Equipo [default]\n\tPowered: yes",
             "Device AA:BB:CC:00:00:02 Altavoz\nDevice AA:BB:CC:00:00:03 Teclado",
             "Device AA:BB:CC:00:00:02 Altavoz",
@@ -98,8 +98,21 @@ class SavedDevicesTests(unittest.TestCase):
         self.assertTrue(result["powered"])
         self.assertEqual(result["devices"], [{"name": "Altavoz", "connected": True},
                                              {"name": "Teclado", "connected": False}])
-        with patch.object(bluetooth, "command", return_value="No default controller available"):
+        with patch.object(bluetooth.sys, "platform", "linux"), patch.object(
+            bluetooth, "command", return_value="No default controller available"
+        ):
             self.assertFalse(bluetooth.status(False)["available"])
+
+    def test_windows_bluetooth_status_enables_sensor_setup_without_bluez(self):
+        with patch.object(bluetooth.sys, "platform", "win32"), patch.object(
+            bluetooth, "windows_adapter", side_effect=[(True, True), (True, False), ImportError()]
+        ), patch.object(bluetooth, "command") as bluez:
+            self.assertEqual(bluetooth.status(False, details=True), {
+                "available": True, "powered": True, "manager": False, "devices": [],
+            })
+            self.assertEqual(bluetooth.status(False), {"available": True, "powered": False})
+            self.assertEqual(bluetooth.status(False), {"available": False, "powered": False})
+            bluez.assert_not_called()
 
     def test_bluetooth_history_follows_device_and_address_instead_of_label(self):
         addresses = ("AA:BB:CC:00:00:01", "AA:BB:CC:00:00:02")

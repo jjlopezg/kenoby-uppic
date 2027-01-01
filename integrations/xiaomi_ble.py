@@ -12,7 +12,7 @@ ID = "xiaomi_ble"
 LABEL = "Sensor Xiaomi · Bluetooth"
 KIND = "sensor"
 CARD_TYPES = {KIND: {"label": "Sensor Bluetooth", "icon": "bluetooth", "view": "sensor", "requiresBluetooth": True}}
-HELP = "Busca el reloj Xiaomi por Bluetooth. Si cifra sus lecturas, introduce su clave BLE de 32 caracteres."
+HELP = "Busca el sensor con el Bluetooth del equipo que ejecuta Upic. Si cifra sus lecturas, introduce su clave BLE de 32 caracteres."
 FIELDS = [
     {"id": "address", "label": "Dirección Bluetooth", "placeholder": "AA:BB:CC:DD:EE:FF", "discover": True, "demo": True},
     {"id": "bindkey", "label": "Clave BLE", "type": "password", "optional": True, "length": 32, "pattern": "[0-9A-Fa-f]{32}"},
@@ -20,10 +20,13 @@ FIELDS = [
 METRICS = {"temperature": ("Temperatura", "°C", "home"), "humidity": ("Humedad", "%", "drop"),
            "battery": ("Batería", "%", "device")}
 MODELS = {0x045B: "LYWSD02", 0x16E4: "LYWSD02MMC", 0x2542: "LYWSD02MMC"}
+MIOT_MODELS = {0x16E4: "miaomiaoce.sensor_ht.o2"}
 MIBEACON = "0000fe95-0000-1000-8000-00805f9b34fb"
 DEMO_ADDRESS = "02:00:00:00:00:24"
 DEMO_VALUES = {"temperature": 22.4, "humidity": 54.0, "battery": 87.0}
 MAX_AGE = 20 * 60
+DISCOVERY_TIMEOUT = 25
+READ_TIMEOUT = 30
 
 
 def device_config(data, demo):
@@ -113,20 +116,22 @@ class Scanner:
         libraries()
         with self.condition:
             self.failed = False
-            self.keep_until = monotonic() + 10
-            self.condition.wait_for(lambda: self.failed or any(monotonic() - items[-1][0] <= 20
-                                                               for items in self.frames.values()), timeout=6)
+            self.keep_until = max(self.keep_until, monotonic() + DISCOVERY_TIMEOUT + 1)
+            self.condition.wait_for(lambda: self.failed or any(monotonic() - items[-1][0] <= DISCOVERY_TIMEOUT
+                                                               for items in self.frames.values()), timeout=DISCOVERY_TIMEOUT)
             if self.failed:
-                raise ValueError("No se pudo iniciar Bluetooth. Comprueba el adaptador de la Raspberry Pi.")
-            return [{"address": address, "model": items[-1][1][1], "label": "Reloj Xiaomi " + items[-1][1][1]}
-                    for address, items in sorted(self.frames.items()) if monotonic() - items[-1][0] <= 20]
+                raise ValueError("No se pudo iniciar Bluetooth. Comprueba el adaptador del equipo que ejecuta Upic.")
+            found = [items[-1][1] for items in self.frames.values() if monotonic() - items[-1][0] <= DISCOVERY_TIMEOUT]
+        return [{"address": address, "model": model, "label": "Reloj Xiaomi " + model,
+                 "miotModel": MIOT_MODELS.get(int.from_bytes(packet[2:4], "little"))}
+                for address, model, packet, _ in sorted(found)]
 
     def verify(self, address, secrets):
         libraries()
-        deadline = monotonic() + 10
+        deadline = monotonic() + READ_TIMEOUT
         with self.condition:
             self.failed = False
-            self.keep_until = deadline + 1
+            self.keep_until = max(self.keep_until, deadline + 1)
         while monotonic() < deadline:
             readings = self.read(address, secrets)
             if any(name in readings for name in ("temperature", "humidity")):

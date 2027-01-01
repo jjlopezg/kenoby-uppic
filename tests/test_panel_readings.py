@@ -93,7 +93,7 @@ class PanelReadingsTests(unittest.TestCase):
         self.panel.change_mode("real", "demo")
         real = self.panel.snapshot()
         self.assertFalse(real["demo"])
-        self.assertIsNone(real["sensors"][0]["value"])
+        self.assertEqual(real["sensors"], [])
 
     def test_busy_device_defers_background_without_reporting_an_outage(self):
         with self.panel.device_locks["slow"].hold():

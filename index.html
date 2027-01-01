@@ -423,9 +423,12 @@
         <output id="integration-message" aria-live="polite"></output>
       </section>
       <section class="settings-section" id="sensor-settings" aria-label="Sensores de la cabecera" hidden>
-        <form id="sensor-form" class="camera-settings">
-          <label for="header-sensor-select">Lectura de la cabecera</label>
-          <select id="header-sensor-select"></select>
+        <div id="header-sensor-overview">
+          <button type="button" id="add-header-sensor">Añadir lectura</button>
+          <p id="header-sensor-empty">No hay lecturas en la cabecera.</p>
+          <ul id="header-sensor-list" class="integration-devices" aria-label="Lecturas en la cabecera"></ul>
+        </div>
+        <form id="sensor-form" class="camera-settings" hidden>
           <label for="header-sensor-source">Sensor</label>
           <select id="header-sensor-source" required></select>
           <label for="header-sensor-name">Nombre visible</label>
@@ -439,10 +442,7 @@
             <option value="lab">Medición</option>
             <option value="device">Dispositivo</option>
           </select>
-          <div class="field-row">
-            <button type="submit" id="save-header-sensor">Guardar lectura</button>
-            <button type="button" class="quiet" id="delete-header-sensor">Quitar de la cabecera</button>
-          </div>
+          <button type="submit" id="save-header-sensor">Guardar lectura</button>
         </form>
         <output id="header-sensor-message" aria-live="polite"></output>
       </section>

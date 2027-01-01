@@ -24,7 +24,7 @@ El historial se recoge en segundo plano y cede el dispositivo cuando hay una pet
 
 En **Inicio → Ajustes** o con **+**, crea, renombra o borra espacios y marca las tarjetas de cada uno. El navegador conserva estos ajustes. La cuadrícula se adapta hasta ocho tarjetas por página a 800 × 480. Los puntos y el gesto horizontal cambian de página.
 
-En **Ajustes → Sensores**, añade, cambia o quita lecturas de la cabecera. Puedes elegir otro sensor, un nombre visible y un icono. Cada sensor físico se define en `config.json`. Usa un `id` único y estable para conservar la selección aunque cambie el nombre del sensor.
+En **Ajustes → Sensores**, elige qué lecturas quieres mostrar junto al reloj. Puedes cambiar el origen, el nombre visible y el icono de cada lectura. Al añadir un dispositivo, sus lecturas quedan disponibles para elegir. Los sensores definidos en `config.json` necesitan un controlador para estar disponibles en modo Real. Usa un `id` único y estable para conservar la selección aunque cambie el nombre del sensor.
 
 Toca el reloj para abrir **Alarmas** y **Calendario**. Puedes guardar alarmas de una sola vez o diarias, y anotar citas por día. Los datos se guardan en el navegador. El panel tiene que estar abierto para mostrar los avisos. Después de recargar, toca la pantalla para habilitar el sonido.
 
@@ -128,7 +128,12 @@ En **Añadir dispositivo** también puedes empezar por **Luz**, **Enchufe**, **C
 
 Una integración declara los tipos de tarjeta que admite y puede añadir otros mediante `CARD_TYPES`. Las fichas con vista `actions` reutilizan el estado, las lecturas y los botones descritos por `card_controls`. Upic comprueba las acciones disponibles antes de llamar a `card_action`.
 
-En Raspberry Pi OS, **Bluetooth** aparece junto a Wi‑Fi cuando BlueZ detecta un adaptador. **Buscar y emparejar** abre Blueman para auriculares, altavoces y otros periféricos. Para un reloj Xiaomi LYWSD02 o LYWSD02MMC con emisiones de temperatura y humedad, instala `bleak` y `xiaomi-ble` en el Python de Upic y elige **Añadir dispositivo → Sensor Bluetooth**. Selecciona la dirección del reloj y prueba la lectura. Si emite datos cifrados, usa la clave BLE propia del sensor. Cada lectura conserva el historial de su dirección, incluso al cambiar el nombre visible de la tarjeta.
+Upic lee sensores Bluetooth con el adaptador del equipo donde se ejecuta. Son compatibles los relojes Xiaomi LYWSD02 y LYWSD02MMC (`miaomiaoce.sensor_ht.o2`). Instala las dependencias en el mismo Python que ejecuta Upic.
+
+- **Windows 11**. Ejecuta `python -m pip install bleak xiaomi-ble winrt-Windows.Devices.Radios`.
+- **Raspberry Pi OS**. Con BlueZ instalado y Bluetooth activado, ejecuta `python -m pip install bleak xiaomi-ble` en el entorno virtual de Upic. Si usas `raspberrypi/install-kiosk.py`, ejecútalo con ese mismo Python para que el arranque automático tenga las dependencias.
+
+En modo Real, abre **Ajustes → Dispositivos → Añadir dispositivo → Sensor Bluetooth**, pulsa **Buscar por Bluetooth**, selecciona el reloj y pulsa **Probar conexión**. Si el reloj cifra sus anuncios, introduce su clave BLE de 32 caracteres en el formulario. La clave se guarda localmente. Las lecturas conservan su historial aunque cambies el nombre visible de la tarjeta. En la Pi, **Buscar y emparejar** abre Blueman para periféricos como auriculares y altavoces.
 
 **Ajustes → Información de la Pi** muestra el modelo, el sistema, la arquitectura, la temperatura, el tiempo encendida, la RAM y el almacenamiento. En la demo estos datos se simulan.
 
