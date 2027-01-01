@@ -1,12 +1,16 @@
 """Use go2rtc as a shared viewer for network cameras."""
 
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
+import json
 import re
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 ID = "go2rtc"
 LABEL = "Cámara · go2rtc"
 CONNECTION_LABEL = "Servidor go2rtc"
 KIND = "camera"
+PTZ_STEPS = {"up": 3, "left": 1, "right": 2, "down": 4}
+PTZ_MODELS = {"chuangmi.camera.021a04"}
 HELP = ("Para una cámara Xiaomi, comprueba el modelo y configura su fuente en go2rtc. "
         "Después elige un servidor guardado y escribe el nombre de esa fuente, o pega la URL del visor. "
         "En modo Demo puedes probar un directo simulado dejando la URL vacía.")
@@ -68,3 +72,56 @@ def device_config(data, demo):
 
 def identity(config):
     return config.get("viewer")
+
+
+def ptz_source(config):
+    viewer = viewer_url(config.get("viewer"))
+    stream = parse_qs(viewer.query).get("src", [])
+    if (viewer.hostname not in ("127.0.0.1", "localhost", "::1")
+            or not re.fullmatch(r"/(?:[\w-]+/)*stream\.html", viewer.path)
+            or len(stream) != 1 or not re.fullmatch(r"[\w .-]{1,80}", stream[0])):
+        raise ValueError("El movimiento requiere una fuente de un servidor go2rtc local.")
+    return viewer, viewer.path.removesuffix("stream.html"), stream[0]
+
+
+def local_request(viewer, method, path):
+    connection = (HTTPSConnection if viewer.scheme == "https" else HTTPConnection)(
+        viewer.hostname, viewer.port, timeout=4)
+    try:
+        connection.request(method, path, body=b"" if method == "POST" else None)
+        result = connection.getresponse()
+        return result.status, result.read(65536)
+    finally:
+        connection.close()
+
+
+def ptz_directions(config):
+    try:
+        viewer, prefix, stream = ptz_source(config)
+        code, message = local_request(viewer, "GET", prefix + "api/xiaomi/motor")
+        if code != 405 or message.strip() != b"POST only":
+            return []
+        code, data = local_request(viewer, "GET", prefix + "api/streams?" + urlencode({"src": stream}))
+        if code != 200:
+            return []
+        for producer in json.loads(data).get("producers") or []:
+            source = urlsplit(producer.get("url") or "")
+            model = parse_qs(source.query).get("model", [""])[0]
+            if source.scheme == "xiaomi" and model in PTZ_MODELS:
+                return list(PTZ_STEPS)
+    except (AttributeError, HTTPException, OSError, TypeError, ValueError):
+        pass
+    return []
+
+
+def ptz_move(config, direction):
+    if direction not in ptz_directions(config):
+        raise ValueError("Esa dirección no está disponible en esta cámara.")
+    viewer, prefix, stream = ptz_source(config)
+    query = urlencode({"src": stream, "operation": PTZ_STEPS[direction]})
+    try:
+        code, _ = local_request(viewer, "POST", prefix + "api/xiaomi/motor?" + query)
+    except (HTTPException, OSError):
+        raise OSError("go2rtc no confirmó el movimiento de la cámara.") from None
+    if code != 200:
+        raise OSError("go2rtc no confirmó el movimiento de la cámara.")

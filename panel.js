@@ -28,6 +28,11 @@ let saved;
 try { saved = JSON.parse(localStorage.getItem(storageKey)); } catch {}
 let spaces = saved?.spaces;
 let cameras = saved?.cameras ?? [];
+const whiteLightColor = "#ffffff";
+let favoriteLightColors = Array.isArray(saved?.favoriteLightColors)
+  ? [...new Set(saved.favoriteLightColors.filter(value => typeof value === "string" && /^#[\da-f]{6}$/i.test(value))
+    .map(value => value.toLowerCase()))].filter(value => value !== whiteLightColor)
+  : [];
 const defaultShortcuts = ["ictest", "youtube", "browser"].map(app => ({
   id: app, label: shortcutTargets[app][0], app, inDock: true,
 }));
@@ -45,9 +50,12 @@ let toastTimer;
 let pointerStart;
 let cardSwipeUntil = 0;
 let refreshing = false;
+let refreshTimer;
 let protectedReads;
 let nextConnectionRefresh = 0;
 let bluetoothAvailable = false;
+let cameraPreview;
+let cameraMonitor;
 
 function node(tag, name, content) {
   const el = document.createElement(tag);
@@ -165,6 +173,7 @@ function persist() {
   try {
     localStorage.setItem(storageKey, JSON.stringify({
       spaces, current, cameras, shortcuts, dockCustomized: true, headerSensors, alarms, calendarEvents, sceneItems,
+      favoriteLightColors,
     }));
   } catch {
     notify("El navegador no pudo guardar los ajustes.");
@@ -193,6 +202,7 @@ function applyCardPlacement(id, placement) {
 }
 
 function selectSpace(id) {
+  stopCameraPreview();
   current = id;
   page = 0;
   persist();
@@ -345,6 +355,7 @@ function viewerURL(raw) {
 }
 
 function showCamera(camera) {
+  stopCameraPreview();
   const dialog = $("camera");
   const view = $("camera-view");
   const actions = $("camera-actions");
@@ -353,6 +364,12 @@ function showCamera(camera) {
   const url = viewerURL(camera.viewer);
   const demo = panelMode === "demo";
   let playing = false;
+  const movement = node("div", "camera-movement");
+  movement.setAttribute("role", "group");
+  movement.setAttribute("aria-label", "Movimiento de la cámara");
+  movement.hidden = true;
+  const movementStatus = node("output", "camera-movement-status");
+  movementStatus.setAttribute("aria-live", "polite");
   const play = button("Detener directo", () => {
     if (playing) {
       playing = false;
@@ -391,7 +408,7 @@ function showCamera(camera) {
     frame.allow = "autoplay; fullscreen";
     frame.referrerPolicy = "no-referrer";
     frame.src = url;
-    view.replaceChildren(frame);
+    view.replaceChildren(frame, movement);
   }
 
   actions.replaceChildren();
@@ -403,6 +420,37 @@ function showCamera(camera) {
     view.replaceChildren(node("p", "", "Configura esta cámara en Ajustes → Dispositivos."));
   }
   dialog.showModal();
+  if (!demo && url && camera.id) {
+    request("/api/cameras/ptz?id=" + encodeURIComponent(camera.id)).then(({ directions }) => {
+      if (!dialog.open || !directions.length) return;
+      const buttons = [];
+      for (const [direction, arrow, label] of [
+        ["up", "↑", "Mover arriba"], ["left", "←", "Mover a la izquierda"],
+        ["right", "→", "Mover a la derecha"], ["down", "↓", "Mover abajo"],
+      ]) {
+        if (!directions.includes(direction)) continue;
+        const control = button(arrow, async () => {
+          if (!playing || !dialog.open) return;
+          for (const item of buttons) item.disabled = true;
+          movementStatus.textContent = "";
+          try {
+            await request("/api/cameras/ptz", { id: camera.id, direction });
+          } catch (error) {
+            movementStatus.textContent = error.message;
+          } finally {
+            for (const item of buttons) item.disabled = false;
+          }
+        });
+        control.dataset.direction = direction;
+        control.setAttribute("aria-label", label);
+        buttons.push(control);
+      }
+      if (buttons.length) {
+        movement.replaceChildren(...buttons, movementStatus);
+        movement.hidden = false;
+      }
+    }).catch(() => {});
+  }
   dialog.addEventListener("close", () => {
     view.replaceChildren();
     actions.replaceChildren();
@@ -414,6 +462,88 @@ function registerCameras() {
   for (const [id, card] of catalog) if (card.kind === "camera" && card.custom) catalog.delete(id);
   for (const camera of cameras) catalog.set(camera.id, { ...camera, kind: "camera", custom: true });
 }
+
+function stopCameraPreview() {
+  if (!cameraPreview) return;
+  const { tile, area, toggle } = cameraPreview;
+  const video = area.querySelector("video");
+  if (video) {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  }
+  area.replaceChildren();
+  area.hidden = true;
+  toggle.textContent = "Vista previa";
+  toggle.setAttribute("aria-pressed", "false");
+  delete tile.dataset.preview;
+  cameraPreview = undefined;
+}
+
+function addCameraPreview(tile, card, mediaArea, actions) {
+  const viewer = viewerURL(card.viewer);
+  const demo = panelMode === "demo";
+  const url = viewer && new URL(viewer);
+  const source = url?.searchParams.get("src");
+  if (!demo && (!url?.pathname.endsWith("/stream.html") || !/^[\p{L}\p{N}_. -]{1,80}$/u.test(source ?? ""))) return;
+  const area = node("div", "camera-card-preview");
+  area.hidden = true;
+  const toggle = button("Vista previa", () => {
+    const active = cameraPreview?.tile === tile;
+    stopCameraPreview();
+    if (active) return;
+    cameraPreview = { tile, area, toggle };
+    area.hidden = false;
+    tile.dataset.preview = "true";
+    toggle.textContent = "Detener";
+    toggle.setAttribute("aria-pressed", "true");
+    if (demo) {
+      area.append(node("span", "", "Vista previa simulada"));
+      return;
+    }
+    const video = node("video");
+    video.defaultMuted = true;
+    video.muted = true;
+    video.playsInline = true;
+    video.autoplay = true;
+    video.addEventListener("error", () => {
+      if (cameraPreview?.tile === tile) area.replaceChildren(node("span", "", "Vista previa no disponible"));
+    }, { once: true });
+    const media = new URL("api/stream.mp4", url);
+    media.search = new URLSearchParams({ src: source, video: "" });
+    video.src = media.href;
+    area.append(video);
+    video.play().catch(() => {});
+  }, "camera-preview-toggle");
+  toggle.setAttribute("aria-label", "Vista previa de " + card.label);
+  toggle.setAttribute("aria-pressed", "false");
+  mediaArea.append(area);
+  actions.prepend(toggle);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stopCameraPreview();
+});
+
+const monitorSetting = $("camera-monitor-enabled");
+const monitorLaunch = $("open-camera-monitor");
+const monitorKey = "upic-camera-monitor-enabled";
+try { monitorSetting.checked = localStorage.getItem(monitorKey) === "true"; } catch {}
+monitorLaunch.disabled = !monitorSetting.checked;
+monitorSetting.addEventListener("change", () => {
+  try { localStorage.setItem(monitorKey, String(monitorSetting.checked)); }
+  catch {
+    monitorSetting.checked = !monitorSetting.checked;
+    return notify("No se pudo guardar el ajuste del monitor.");
+  }
+  monitorLaunch.disabled = !monitorSetting.checked;
+  if (!monitorSetting.checked) cameraMonitor?.close();
+});
+monitorLaunch.addEventListener("click", () => {
+  cameraMonitor = window.open("/cameras", "upic-camera-monitor", "popup,width=1000,height=660");
+  if (cameraMonitor) cameraMonitor.focus();
+  else notify("Permite las ventanas emergentes para abrir el monitor de cámaras.");
+});
 
 const energyMetrics = {
   power: ["Potencia actual", "W"],
@@ -447,6 +577,7 @@ function showDeviceControls(card) {
   const light = card.kind === "light";
   const endpoint = light ? "/api/light" : "/api/plug";
   const noun = light ? "luz" : "enchufe";
+  const refreshLabel = light ? "Actualizar estado" : "Actualizar lecturas";
   const path = endpoint + "?id=" + encodeURIComponent(card.id);
   let state;
   let busy = false;
@@ -454,11 +585,12 @@ function showDeviceControls(card) {
   let meterPolling = false;
   let updateVersion = 0;
   $("device-title").textContent = card.label;
+  dialog.dataset.kind = card.kind;
   fields.replaceChildren();
   energy.hidden = true;
   emptyEnergy.hidden = true;
   refreshEnergy.onclick = () => update();
-  refreshEnergy.textContent = "Actualizar lecturas";
+  refreshEnergy.textContent = refreshLabel;
   output.textContent = "";
   dialog.showModal();
   let open = true;
@@ -493,30 +625,96 @@ function showDeviceControls(card) {
     }
   }, 8000);
 
+  function colorFavorites(value) {
+    const currentColor = value.toLowerCase();
+    const section = node("div", "light-favorites");
+    const title = node("span", "light-favorites-title", "Colores preferidos");
+    const palette = node("div", "light-favorite-colors");
+    palette.setAttribute("role", "group");
+    palette.setAttribute("aria-label", title.textContent);
+    for (const color of [whiteLightColor, ...favoriteLightColors]) {
+      const name = color === whiteLightColor ? "Blanco" : color.toUpperCase();
+      const apply = button("", () => update({ setting: "color", value: color }), "quiet");
+      const chip = node("span", "light-favorite-chip");
+      chip.style.backgroundColor = color;
+      apply.append(chip);
+      if (color === whiteLightColor) apply.append(node("span", "", name));
+      apply.id = "favorite-light-" + color.slice(1);
+      apply.title = name;
+      apply.setAttribute("aria-label", name);
+      apply.setAttribute("aria-pressed", String(currentColor === color));
+      apply.disabled = busy || state.on == null;
+      palette.append(apply);
+    }
+    section.append(title, palette);
+    if (currentColor && currentColor !== whiteLightColor) {
+      const saved = favoriteLightColors.includes(currentColor);
+      const save = button(saved ? "Quitar color" : "Guardar color", () => {
+        favoriteLightColors = saved ? favoriteLightColors.filter(color => color !== currentColor)
+          : [...favoriteLightColors, currentColor];
+        persist();
+        paint();
+      }, "quiet light-favorite-save");
+      save.id = "favorite-light-save";
+      save.disabled = busy || state.on == null;
+      section.append(save);
+    }
+    return section;
+  }
+
   function paint() {
     if (!open || !dialog.open || !state) return;
     const focus = fields.contains(document.activeElement) ? document.activeElement.id : "";
+    const advancedWasOpen = fields.querySelector(".light-advanced")?.open;
     const power = button((state.on ? "Apagar " : "Encender ") + noun, () => update(null));
     power.id = card.kind + "-power";
     power.disabled = busy || state.on == null;
     fields.replaceChildren(power);
-    for (const [setting, info] of Object.entries(state.controls)) {
+    const primarySettings = ["brightness", "temperature", "color"];
+    const settings = Object.entries(state.controls);
+    const lightControls = node("div", "light-primary-controls");
+    const lightBars = node("div", "light-bars");
+    const advanced = node("details", "light-advanced");
+    advanced.append(node("summary", "", "Más funciones"));
+    advanced.open = !!advancedWasOpen;
+    if (light) {
+      const hero = node("section", "light-hero");
+      const status = state.on == null ? "Sin conexión" : state.on ? "Encendida" : "Apagada";
+      const orb = node("span", "light-orb");
+      orb.append(icon("light"));
+      const tint = state.controls.color?.value;
+      if (state.on && /^#[\da-f]{6}$/i.test(tint ?? "")) orb.style.setProperty("--lamp-color", tint);
+      power.setAttribute("aria-label", power.textContent);
+      power.replaceChildren(icon("power"), node("span", "", state.on ? "Apagar" : "Encender"));
+      hero.dataset.on = String(state.on === true);
+      hero.append(orb, node("strong", "", status), power);
+      fields.append(hero);
+      const priority = new Map(primarySettings.map((setting, index) => [setting, index]));
+      settings.sort(([left], [right]) => (priority.get(left) ?? primarySettings.length)
+        - (priority.get(right) ?? primarySettings.length));
+    }
+    for (const [setting, info] of settings) {
       const labelText = deviceControlLabels[setting];
       if (!labelText) continue;
+      const group = !light ? fields : setting === "color" ? lightControls :
+        primarySettings.includes(setting) ? lightBars : advanced;
       if (info.type === "action") {
         const action = button(labelText, () => update({ setting, value: true }), "quiet");
         action.id = card.kind + "-" + setting;
         action.disabled = busy || state.on == null;
-        fields.append(action);
+        group.append(action);
         continue;
       }
       const wrapper = node("div", "device-setting");
-      const label = node("label", "", labelText);
+      if (light) wrapper.dataset.setting = setting;
+      const lightColor = light && setting === "color";
+      const label = node("label", "", lightColor ? "Color actual" : labelText);
       const control = node(info.options ? "select" : "input");
       control.id = card.kind + "-" + setting;
       label.htmlFor = control.id;
       control.disabled = busy || state.on == null;
       wrapper.append(label);
+      let controlContainer = wrapper;
       if (info.options) {
         control.append(new Option("Selecciona una opción", "", false, false));
         for (const option of info.options) {
@@ -525,7 +723,18 @@ function showDeviceControls(card) {
         control.value = info.value ?? "";
       } else if (setting === "color") {
         control.type = "color";
-        control.value = info.value;
+        const tint = /^#[\da-f]{6}$/i.test(info.value ?? "") ? info.value : "";
+        if (tint) control.value = tint;
+        else control.disabled = true;
+        if (lightColor) {
+          control.title = "Cambiar color";
+          const swatch = node("div", "light-color-picker");
+          swatch.style.backgroundColor = tint;
+          const reading = node("output", "light-color-value", tint ? tint.toUpperCase() : "Sin lectura");
+          reading.htmlFor = control.id;
+          wrapper.append(reading, swatch, colorFavorites(tint));
+          controlContainer = swatch;
+        }
       } else if (info.type === "toggle") {
         control.type = "checkbox";
         control.checked = info.value;
@@ -543,7 +752,14 @@ function showDeviceControls(card) {
         control.value = info.value;
         const displayed = node("output");
         displayed.htmlFor = control.id;
-        const paintValue = () => { displayed.textContent = control.value + (setting === "brightness" ? "%" : " K"); };
+        const paintValue = () => {
+          displayed.textContent = control.value + (setting === "brightness" ? (light ? " %" : "%") : " K");
+          if (light && setting === "brightness") {
+            const span = Number(control.max) - Number(control.min);
+            const progress = span > 0 ? 100 * (control.valueAsNumber - Number(control.min)) / span : 0;
+            control.style.setProperty("--brightness-fill", progress + "%");
+          }
+        };
         paintValue();
         control.addEventListener("input", paintValue);
         wrapper.append(displayed);
@@ -560,8 +776,13 @@ function showDeviceControls(card) {
         if (control.type !== "range" && !control.value) return;
         update({ setting, value: control.type === "range" ? Number(control.value) : control.value });
       });
-      wrapper.append(control);
-      fields.append(wrapper);
+      controlContainer.append(control);
+      group.append(wrapper);
+    }
+    if (light) {
+      if (lightBars.childElementCount) lightControls.prepend(lightBars);
+      if (lightControls.childElementCount) fields.append(lightControls);
+      if (advanced.childElementCount > 1) fields.append(advanced);
     }
     paintEnergy();
     if (focus) document.getElementById(focus)?.focus();
@@ -594,7 +815,7 @@ function showDeviceControls(card) {
   function acceptReading(current) {
     state = current;
     updateDevicePower(card.id, state.on);
-    refreshEnergy.textContent = "Actualizar lecturas";
+    refreshEnergy.textContent = refreshLabel;
     output.textContent = state.on == null ? "Configura el dispositivo en Ajustes → Dispositivos." :
       state.demo ? "Modo Demo" : "";
   }
@@ -643,6 +864,8 @@ function renderCard(card) {
     card.cardType?.icon ?? (card.kind === "switch" ? "power" : card.kind), "device-icon");
   const title = node("span", "card-title", card.label);
   const camera = card.kind === "camera";
+  const light = card.kind === "light";
+  if (light) tile.classList.add("light-card");
   const actionable = card.cardType?.view === "actions";
   const sensor = card.cardType?.view === "sensor";
   if (camera || actionable || sensor || card.kind === "light" || card.kind === "plug") {
@@ -661,13 +884,28 @@ function renderCard(card) {
     open.dataset.id = card.id;
     open.setAttribute("aria-haspopup", "dialog");
     open.setAttribute("aria-label", "Controles de " + card.label);
+    if (camera) {
+      tile.classList.add("camera-card");
+      const media = node("div", "camera-card-media");
+      media.append(glyph);
+      const footer = node("div", "camera-card-footer");
+      const actions = node("div", "camera-card-actions");
+      open.classList.add("camera-direct");
+      open.textContent = "Ver directo";
+      for (const target of [media, title]) target.addEventListener("click", () => {
+        if (performance.now() >= cardSwipeUntil) open.click();
+      });
+      actions.append(open);
+      footer.append(title, actions);
+      tile.append(media, footer);
+      addCameraPreview(tile, card, media, actions);
+      return tile;
+    }
     open.append(glyph, title);
-    if (camera) open.append(node("span", "card-open", "Ver directo"));
     tile.append(open);
   } else {
     tile.append(glyph, title);
   }
-  if (camera) return tile;
   if (actionable || sensor) {
     tile.append(node("div", "card-status"));
     return tile;
@@ -679,7 +917,12 @@ function renderCard(card) {
   const toggle = button("", () => changePower(catalog.get(card.id)), "switch");
   toggle.setAttribute("role", "switch");
   toggle.setAttribute("aria-label", card.label);
-  toggle.append(node("span", "track"));
+  if (light) {
+    toggle.classList.add("light-power");
+    toggle.append(icon("power"));
+  } else {
+    toggle.append(node("span", "track"));
+  }
   tile.append(toggle);
   tile.append(node("div", "card-status"));
   return tile;
@@ -803,6 +1046,7 @@ function pageCount() {
 }
 
 function selectPage(next) {
+  stopCameraPreview();
   const total = pageCount();
   if (total < 2) return;
   page = (next + total) % total;
@@ -817,6 +1061,7 @@ function renderCards() {
   page = Math.min(page, total - 1);
   const cards = activeSpace().cards.filter(id => catalog.has(id)).slice(page * size, (page + 1) * size)
     .map(id => ({ ...catalog.get(id), id }));
+  $("order-cards").disabled = activeSpace().cards.filter(id => catalog.has(id)).length < 2;
   const columns = small.matches ? Math.min(2, cards.length || 1) :
     cards.length > 4 ? Math.ceil(cards.length / 2) : cards.length || 1;
   const rows = Math.max(1, Math.ceil(cards.length / columns));
@@ -826,7 +1071,8 @@ function renderCards() {
   const placeholder = grid.querySelector(".empty");
   if (cards.length) placeholder?.remove();
   syncVisibleNodes(grid, cards, visibleCardNodes, card => card.kind === "scene" ? JSON.stringify(card) :
-    JSON.stringify([card.kind, card.label, card.app, card.cardType]), renderCard, updateCard);
+    JSON.stringify([card.kind, card.label, card.app, card.cardType, card.viewer]), renderCard, updateCard);
+  if (cameraPreview && !cameraPreview.tile.isConnected) stopCameraPreview();
   if (!cards.length && !placeholder) {
     const empty = node("div", "card empty");
     empty.append(node("p", "", "Aún no hay tarjetas en este espacio."),
@@ -847,6 +1093,87 @@ function renderCards() {
   }
 }
 
+function openCardOrder() {
+  stopCameraPreview();
+  const space = activeSpace();
+  const dialog = $("card-order");
+  const list = $("card-order-list");
+  const status = $("card-order-status");
+  $("card-order-title").textContent = "Ordenar tarjetas · " + space.label;
+  status.textContent = "";
+  let dragged;
+  let target;
+
+  function updateButtons() {
+    [...list.children].forEach((row, index, rows) => {
+      row.querySelector(".order-up").disabled = index === 0;
+      row.querySelector(".order-down").disabled = index === rows.length - 1;
+    });
+  }
+
+  function move(row, destination, forward) {
+    if (!destination || destination === row) return;
+    list.insertBefore(row, forward ? destination.nextElementSibling : destination);
+    updateButtons();
+    status.textContent = `${catalog.get(row.dataset.id)?.label}, posición ${[...list.children].indexOf(row) + 1}.`;
+  }
+
+  list.replaceChildren(...space.cards.filter(id => catalog.has(id)).map(id => {
+    const row = node("li", "card-order-row");
+    row.dataset.id = id;
+    const label = catalog.get(id).label;
+    const handle = node("span", "card-order-handle", "⠿");
+    handle.setAttribute("aria-hidden", "true");
+    handle.addEventListener("pointerdown", event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      dragged = row;
+      handle.setPointerCapture(event.pointerId);
+      row.dataset.dragging = "true";
+    });
+    handle.addEventListener("pointermove", event => {
+      if (dragged !== row) return;
+      const hovered = document.elementFromPoint(event.clientX, event.clientY)?.closest(".card-order-row");
+      target?.removeAttribute("data-drop-target");
+      target = hovered?.parentElement === list && hovered !== row ? hovered : undefined;
+      if (target) target.dataset.dropTarget = "true";
+    });
+    const finish = event => {
+      if (dragged !== row) return;
+      const destination = target;
+      target?.removeAttribute("data-drop-target");
+      row.removeAttribute("data-dragging");
+      dragged = target = undefined;
+      if (event.type === "pointerup" && destination) {
+        move(row, destination, event.clientY >= destination.getBoundingClientRect().top + destination.offsetHeight / 2);
+      }
+    };
+    for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) handle.addEventListener(event, finish);
+    const up = button("↑", () => {
+      move(row, row.previousElementSibling, false);
+      (up.disabled ? down : up).focus();
+    }, "quiet order-up");
+    const down = button("↓", () => {
+      move(row, row.nextElementSibling, true);
+      (down.disabled ? up : down).focus();
+    }, "quiet order-down");
+    up.setAttribute("aria-label", "Subir " + label);
+    down.setAttribute("aria-label", "Bajar " + label);
+    row.append(handle, node("span", "", label), up, down);
+    return row;
+  }));
+  updateButtons();
+  $("save-card-order").onclick = () => {
+    const order = [...list.children].map(row => row.dataset.id);
+    const reordered = new Set(order);
+    space.cards = [...order, ...space.cards.filter(id => !reordered.has(id))];
+    persist();
+    renderCards();
+  };
+  dialog.showModal();
+}
+
+$("order-cards").addEventListener("click", openCardOrder);
+
 async function changePower(card) {
   if (pending.has(card.id)) return;
   startDeviceUpdate(card.id);
@@ -864,6 +1191,7 @@ async function changePower(card) {
 
 async function refresh() {
   if (refreshing) return;
+  clearTimeout(refreshTimer);
   refreshing = true;
   if (Date.now() >= nextConnectionRefresh) {
     nextConnectionRefresh = Date.now() + 8000;
@@ -918,7 +1246,7 @@ async function refresh() {
   } finally {
     refreshing = false;
     protectedReads = undefined;
-    setTimeout(refresh, delay);
+    refreshTimer = setTimeout(refresh, delay);
   }
 }
 
@@ -1011,6 +1339,7 @@ $("settings-back").addEventListener("click", () => {
 });
 
 function openSettings(section) {
+  stopCameraPreview();
   setHomeMenu(false);
   $("settings-message").textContent = "";
   if (activeSpace()) renderSettings();

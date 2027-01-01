@@ -1,5 +1,12 @@
 # Historial de versiones
 
+## 0.1.12
+
+- **Luces.** La ficha muestra el color leído, sus controles y los colores preferidos. Incluye Blanco y permite guardar colores propios.
+- **Cámaras.** Las tarjetas ofrecen vista previa bajo demanda. El monitor de cámaras se puede activar en Ajustes y abrir en una segunda pantalla.
+- **Movimiento de cámaras.** El visor ofrece flechas para la Xiaomi 2K Pro cuando el go2rtc local incluye el soporte de movimiento. Cada toque mueve la cámara un paso.
+- **Tarjetas.** Cada espacio guarda su orden. El refresco del panel mantiene un solo temporizador.
+
 ## 0.1.10
 
 - **Shelly local.** El asistente descubre enchufes y salidas de relé compatibles de Shelly Gen2 en adelante. La tarjeta muestra las mediciones eléctricas disponibles y su historial de 24 horas o 7 días.

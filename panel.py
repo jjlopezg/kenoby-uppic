@@ -45,6 +45,8 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/panel.css": ("panel.css", "text/css"),
     "/panel.js": ("panel.js", "text/javascript"),
+    "/cameras": ("camera-monitor.html", "text/html"),
+    "/camera-monitor.js": ("camera-monitor.js", "text/javascript"),
     "/appearance.js": ("appearance.js", "text/javascript"),
     "/scenes.js": ("scenes.js", "text/javascript"),
     "/voice.js": ("voice.js", "text/javascript"),
@@ -87,6 +89,7 @@ DIAGNOSTIC_OPERATIONS = {
     "/api/integrations/browse": "Consultar los dispositivos de una conexión",
     "/api/connections": "Guardar una conexión",
     "/api/go2rtc": "Instalar o consultar go2rtc",
+    "/api/cameras/ptz": "Mover la cámara",
     "/api/devices/preview": "Probar la conexión del dispositivo",
     "/api/devices/card": "Consultar o controlar una tarjeta",
     "/api/power": "Cambiar el encendido de un dispositivo",
@@ -1189,6 +1192,31 @@ class Panel:
         return {"id": camera["id"], "label": camera["label"],
                 "viewer": source.geturl() if usable else None}
 
+    def camera_catalog(self):
+        with self.config_lock:
+            cameras = [self.describe_camera(camera) for camera in self.devices.values() if camera["kind"] == "camera"]
+            cameras.extend({**self.describe_camera(camera), "id": f"camera:{key}"}
+                           for key, camera in self.cameras.items())
+            return {"demo": self.demo, "cameras": cameras}
+
+    def camera_ptz(self, key, direction=None):
+        camera = self.devices.get(key, {}) if isinstance(key, str) else {}
+        driver = DRIVERS.get(camera.get("driver")) if camera.get("kind") == "camera" else None
+        if self.demo or driver is None:
+            return {"directions": []}
+        if direction is None:
+            directions = getattr(driver, "ptz_directions", None)
+            return {"directions": directions(camera) if directions else []}
+        move = getattr(driver, "ptz_move", None)
+        lock = self.device_locks.get(key)
+        if move is None or lock is None:
+            raise ValueError("La cámara no ofrece control de movimiento.")
+        with lock.hold():
+            if self.devices.get(key) is not camera:
+                raise ValueError("La cámara cambió de configuración. Vuelve a abrir el directo.")
+            move(camera, direction)
+        return {"ok": True}
+
     def shutdown(self):
         if self.demo:
             return {"demo": True}
@@ -1397,6 +1425,11 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/api/panel":
             return self.reply(200, self.panel.snapshot())
+        if path == "/api/cameras":
+            return self.reply(200, self.panel.camera_catalog())
+        if path == "/api/cameras/ptz":
+            key = parse_qs(urlsplit(self.path).query).get("id", [None])[0]
+            return self.reply(200, self.panel.camera_ptz(key))
         if path == "/api/diagnostics":
             return self.reply(200, self.panel.diagnostic_snapshot())
         if path in ("/api/sensors/history", "/api/energy/history"):
@@ -1504,6 +1537,19 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError):
             return self.reply(400, {"error": "Solicitud no válida"})
         try:
+            if path == "/api/cameras/ptz":
+                direction = data.get("direction")
+                if direction not in ("up", "left", "right", "down"):
+                    return self.reply(400, {"error": "Elige una dirección de movimiento."})
+                try:
+                    result = self.panel.camera_ptz(data.get("id"), direction)
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
+                except OSError as error:
+                    return self.reply(502, {"error": str(error)})
+                if not result.get("ok"):
+                    return self.reply(400, {"error": "La cámara no ofrece control de movimiento."})
+                return self.reply(200, result)
             if path == "/api/diagnostics":
                 event = data.get("event")
                 if not isinstance(event, str) or event not in BROWSER_DIAGNOSTICS:

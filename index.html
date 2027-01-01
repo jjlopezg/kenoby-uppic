@@ -76,6 +76,7 @@
     <div class="space-bar">
       <div id="spaces" class="space-tabs" role="group" aria-label="Espacios"></div>
       <button id="manage-spaces" class="space-add" type="button" aria-label="Gestionar espacios y tarjetas" title="Gestionar espacios y tarjetas"></button>
+      <button id="order-cards" class="space-add" type="button" aria-label="Ordenar tarjetas" title="Ordenar tarjetas" disabled>↕</button>
       <button id="open-media" type="button" class="media-open" data-icon="music" aria-label="Multimedia"><span>Multimedia</span></button>
       <button class="volume-open" type="button" data-icon="volume" aria-label="Volumen"></button>
     </div>
@@ -435,7 +436,13 @@
       </section>
       <section class="settings-section" id="device-settings" aria-label="Dispositivos" hidden>
         <div id="device-overview">
-          <button type="button" id="add-device">Añadir dispositivo</button>
+          <div class="field-row">
+            <button type="button" id="add-device">Añadir dispositivo</button>
+            <button type="button" id="open-camera-monitor" class="quiet">Monitor de cámaras</button>
+          </div>
+          <label class="option camera-monitor-option">
+            <input id="camera-monitor-enabled" type="checkbox"> Activar monitor de cámaras
+          </label>
           <ul id="managed-devices" class="device-list" role="list"></ul>
         </div>
         <div id="device-find" hidden>
@@ -653,6 +660,21 @@
       <dl id="action-card-readings"></dl>
       <div id="action-card-buttons" class="field-row"></div>
       <output id="action-card-message" aria-live="polite"></output>
+    </div>
+  </dialog>
+  <dialog id="card-order" aria-labelledby="card-order-title">
+    <div class="dialog-body">
+      <header class="dialog-heading">
+        <h1 id="card-order-title">Ordenar tarjetas</h1>
+        <form method="dialog"><button class="quiet" type="submit" data-icon="close" aria-label="Cerrar sin guardar"></button></form>
+      </header>
+      <p>Arrastra desde el asa o usa las flechas.</p>
+      <ol id="card-order-list"></ol>
+      <output id="card-order-status" class="sr-only" aria-live="polite"></output>
+      <form method="dialog" class="field-row">
+        <button id="save-card-order" type="submit">Guardar</button>
+        <button class="quiet" type="submit">Cancelar</button>
+      </form>
     </div>
   </dialog>
   <dialog id="camera" aria-labelledby="camera-title">

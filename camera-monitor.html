@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Monitor de cámaras · Upic</title>
+  <link rel="stylesheet" href="/panel.css">
+  <script src="/camera-monitor.js" defer></script>
+</head>
+<body class="camera-monitor">
+  <header class="monitor-header">
+    <h1>Monitor de cámaras</h1>
+    <div class="field-row">
+      <button type="button" id="monitor-refresh">Actualizar cámaras</button>
+      <button type="button" id="monitor-screen">Segunda pantalla</button>
+      <button type="button" id="monitor-fullscreen">Pantalla completa</button>
+    </div>
+  </header>
+  <output id="monitor-status" role="status"></output>
+  <main id="monitor-cameras" aria-label="Cámaras"></main>
+</body>
+</html>
