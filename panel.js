@@ -42,6 +42,7 @@ let headerSensors = Array.isArray(saved?.headerSensors) ? saved.headerSensors : 
 let editingHeaderSensor = "";
 let alarms = saved?.alarms ?? [];
 let calendarEvents = saved?.calendarEvents ?? [];
+let reminders = Array.isArray(saved?.reminders) ? saved.reminders : [];
 let sceneItems = Array.isArray(saved?.sceneItems) ? saved.sceneItems : [];
 let sensorSources = new Map();
 let current = saved?.current;
@@ -173,7 +174,7 @@ function persist() {
   try {
     localStorage.setItem(storageKey, JSON.stringify({
       spaces, current, cameras, shortcuts, dockCustomized: true, headerSensors, alarms, calendarEvents, sceneItems,
-      favoriteLightColors,
+      favoriteLightColors, reminders,
     }));
   } catch {
     notify("El navegador no pudo guardar los ajustes.");
@@ -625,14 +626,14 @@ function showDeviceControls(card) {
     }
   }, 8000);
 
-  function colorFavorites(value) {
-    const currentColor = value.toLowerCase();
+  function colorFavorites(value, temperature) {
+    const currentColor = value?.toLowerCase();
     const section = node("div", "light-favorites");
     const title = node("span", "light-favorites-title", "Colores preferidos");
     const palette = node("div", "light-favorite-colors");
     palette.setAttribute("role", "group");
     palette.setAttribute("aria-label", title.textContent);
-    for (const color of [whiteLightColor, ...favoriteLightColors]) {
+    for (const color of value === undefined ? [] : [whiteLightColor, ...favoriteLightColors]) {
       const name = color === whiteLightColor ? "Blanco" : color.toUpperCase();
       const apply = button("", () => update({ setting: "color", value: color }), "quiet");
       const chip = node("span", "light-favorite-chip");
@@ -645,6 +646,28 @@ function showDeviceControls(card) {
       apply.setAttribute("aria-pressed", String(currentColor === color));
       apply.disabled = busy || state.on == null;
       palette.append(apply);
+    }
+    if (temperature) {
+      const { min, max, step } = temperature;
+      const maxStep = Math.floor((max - min) / step);
+      const closestStep = kelvin => min + step * Math.max(0, Math.min(maxStep, Math.round((kelvin - min) / step)));
+      const seen = new Set();
+      for (const [name, kelvin, tone] of [
+        ["Cálida", 2700, "#ffc879"], ["Neutra", 4000, "#fff1d9"], ["Fría", 6500, "#d8ecff"],
+      ]) {
+        const target = closestStep(kelvin);
+        if (seen.has(target)) continue;
+        seen.add(target);
+        const apply = button(name, () => update({ setting: "temperature", value: target }), "quiet");
+        const chip = node("span", "light-favorite-chip");
+        chip.style.backgroundColor = tone;
+        chip.setAttribute("aria-hidden", "true");
+        apply.prepend(chip);
+        apply.id = "favorite-light-temperature-" + target;
+        apply.title = target + " K";
+        apply.disabled = busy || state.on == null;
+        palette.append(apply);
+      }
     }
     section.append(title, palette);
     if (currentColor && currentColor !== whiteLightColor) {
@@ -732,7 +755,7 @@ function showDeviceControls(card) {
           swatch.style.backgroundColor = tint;
           const reading = node("output", "light-color-value", tint ? tint.toUpperCase() : "Sin lectura");
           reading.htmlFor = control.id;
-          wrapper.append(reading, swatch, colorFavorites(tint));
+          wrapper.append(reading, swatch, colorFavorites(tint, state.controls.temperature));
           controlContainer = swatch;
         }
       } else if (info.type === "toggle") {
@@ -781,6 +804,9 @@ function showDeviceControls(card) {
     }
     if (light) {
       if (lightBars.childElementCount) lightControls.prepend(lightBars);
+      if (!state.controls.color && state.controls.temperature) {
+        lightControls.append(colorFavorites(undefined, state.controls.temperature));
+      }
       if (lightControls.childElementCount) fields.append(lightControls);
       if (advanced.childElementCount > 1) fields.append(advanced);
     }
@@ -2280,13 +2306,14 @@ async function refreshIntegrations() {
 
 let go2rtcStatus;
 let go2rtcRequest = 0;
+let go2rtcInstalling = false;
 const go2rtcMessages = {
   available: "Instala el servidor para conectar cámaras desde el panel.",
   stopped: "go2rtc está instalado. Inícialo para configurar cámaras.",
   demo: "Cambia a modo Real para instalar go2rtc.",
   unsupported: "La instalación automática está disponible en Raspberry Pi OS desde el usuario del escritorio.",
   occupied: "El puerto 1984 ya está en uso. Si tienes go2rtc, guarda su URL como conexión.",
-  installing: "Instalando go2rtc…",
+  installing: "Preparando go2rtc con control de movimiento. La compilación puede tardar varios minutos.",
   unavailable: "No se pudo consultar el servicio de go2rtc.",
 };
 
@@ -2294,18 +2321,20 @@ function paintGo2RTC(result) {
   go2rtcStatus = result;
   const ready = result.state === "ready";
   const install = $("go2rtc-install");
-  install.hidden = !["available", "stopped"].includes(result.state);
-  install.textContent = result.state === "stopped" ? "Iniciar go2rtc" : "Instalar go2rtc";
+  install.hidden = !result.needsUpdate && !["available", "stopped"].includes(result.state);
+  install.textContent = result.needsUpdate ? "Actualizar go2rtc" :
+    result.state === "stopped" ? "Iniciar go2rtc" : "Instalar go2rtc";
   const setup = $("go2rtc-setup");
   setup.hidden = !ready;
   $("go2rtc-add-camera").hidden = !ready;
   if (ready) setup.href = result.host;
   else setup.removeAttribute("href");
   const message = ready ? (result.simulated ? "Instalación simulada. Puedes probar la fuente «entrada»." :
-    "go2rtc está activo. Añade tu cámara en su configuración antes de abrirla en Upic.") : go2rtcMessages[result.state];
+    result.needsUpdate ? "go2rtc está activo. Actualízalo para habilitar el movimiento de las cámaras compatibles." :
+      "go2rtc está activo con el control de movimiento.") : go2rtcMessages[result.state];
   $("go2rtc-install-status").textContent = result.simulated && result.state === "available" ?
     "Prueba en modo Real con un instalador simulado." : message;
-  if (result.state === "installing") {
+  if (result.state === "installing" && !go2rtcInstalling) {
     setTimeout(() => {
       if (settingsSection === "integration-settings" && go2rtcStatus?.state === "installing") refreshGo2RTC();
     }, 1000);
@@ -2323,8 +2352,10 @@ async function refreshGo2RTC() {
 }
 
 $("go2rtc-install").addEventListener("click", async () => {
+  if (go2rtcInstalling) return;
   const previous = go2rtcStatus;
   const revision = ++go2rtcRequest;
+  go2rtcInstalling = true;
   paintGo2RTC({ state: "installing" });
   try {
     const result = await request("/api/go2rtc", {});
@@ -2334,6 +2365,9 @@ $("go2rtc-install").addEventListener("click", async () => {
       paintGo2RTC(previous);
       $("go2rtc-install-status").textContent = error.message;
     }
+  } finally {
+    go2rtcInstalling = false;
+    if (go2rtcStatus?.state === "installing" && settingsSection === "integration-settings") refreshGo2RTC();
   }
 });
 
@@ -2803,12 +2837,17 @@ small.addEventListener("change", renderCards);
 
 let editingAlarm;
 let editingEvent;
+let editingReminder;
 let alarmAudio;
 let ringTimer;
 let ringStop;
+let lastClockMinute;
+let clockSection = "alarms";
 let calendarDate = new Date();
 const calendarDateFormat = new Intl.DateTimeFormat("es", { dateStyle: "full" });
 const calendarMonthFormat = new Intl.DateTimeFormat("es", { month: "long", year: "numeric" });
+const clockTimeFormat = new Intl.DateTimeFormat("es", { timeStyle: "short" });
+const clockDateFormat = new Intl.DateTimeFormat("es", { weekday: "long", day: "numeric", month: "long" });
 
 function localDay(date) {
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -2830,14 +2869,21 @@ function resetAlarmForm() {
 function renderAlarms() {
   updateAlarmIndicator();
   const rows = [...alarms].sort((a, b) => a.time.localeCompare(b.time)).map(alarm => {
-    const row = node("li", "field-row");
+    const row = node("li", "clock-row alarm-row");
+    row.dataset.enabled = String(alarm.enabled);
+    const info = node("div", "clock-row-info");
+    const time = node("time", "alarm-time", alarm.time);
+    time.dateTime = alarm.time;
+    info.append(time, node("strong", "", alarm.label), node("small", "", alarm.repeat ? "Cada día" : "Una vez"));
+    const actions = node("div", "clock-row-actions");
     const toggle = button(alarm.enabled ? "Desactivar" : "Activar", () => {
       alarm.enabled = !alarm.enabled;
       persist();
       renderAlarms();
-    }, "quiet");
-    row.append(node("span", "", `${alarm.time} · ${alarm.label} · ${alarm.repeat ? "Diaria" : "Una vez"}`),
-      toggle, button("Editar", () => {
+    }, "quiet alarm-toggle");
+    toggle.setAttribute("aria-label", `Alarma ${alarm.label} a las ${alarm.time}`);
+    toggle.setAttribute("aria-pressed", String(alarm.enabled));
+    actions.append(toggle, button("Editar", () => {
         editingAlarm = alarm.id;
         $("alarm-time").value = alarm.time;
         $("alarm-label").value = alarm.label;
@@ -2851,17 +2897,22 @@ function renderAlarms() {
         persist();
         renderAlarms();
       }, "quiet"));
+    row.append(info, actions);
     return row;
   });
-  $("alarm-list").replaceChildren(...(rows.length ? rows : [node("li", "", "No hay alarmas.")]));
+  $("alarm-list").replaceChildren(...(rows.length ? rows : [node("li", "clock-empty", "No hay alarmas programadas.")]));
 }
 
 function updateAlarmIndicator() {
   const active = alarms.filter(alarm => alarm.enabled).length;
+  const pendingReminders = reminders.filter(reminder => !reminder.alerted).length;
   const indicator = $("alarm-indicator");
-  indicator.hidden = active === 0;
-  const label = active === 1 ? "1 alarma activa" : `${active} alarmas activas`;
-  indicator.setAttribute("aria-label", `${label}. Abrir alarmas.`);
+  indicator.hidden = !active && !pendingReminders;
+  const label = [
+    active && (active === 1 ? "1 alarma activa" : `${active} alarmas activas`),
+    pendingReminders && (pendingReminders === 1 ? "1 recordatorio pendiente" : `${pendingReminders} recordatorios pendientes`),
+  ].filter(Boolean).join(" · ");
+  indicator.setAttribute("aria-label", `${label}. Abrir ${active ? "alarmas" : "recordatorios"}.`);
   indicator.title = label;
 }
 
@@ -2894,16 +2945,29 @@ function checkAlarms(now) {
   const day = localDay(now);
   const minute = localMinute(now);
   const due = alarms.filter(alarm => alarm.enabled && alarm.time === minute && alarm.lastDay !== day);
-  if (!due.length) return;
+  const dueReminders = reminders.filter(item => !item.alerted && new Date(item.day + "T" + item.time) <= now);
+  if (!due.length && !dueReminders.length) return;
   for (const alarm of due) {
     alarm.lastDay = day;
     if (!alarm.repeat) alarm.enabled = false;
   }
+  for (const reminder of dueReminders) reminder.alerted = true;
   persist();
-  if ($("clock-tools").open) renderAlarms();
-  else updateAlarmIndicator();
-  $("alarm-alert-text").textContent = due.map(alarm => `${alarm.time} · ${alarm.label}`).join(" / ");
-  if (!$("alarm-alert").open) $("alarm-alert").showModal();
+  updateAlarmIndicator();
+  if ($("clock-tools").open) renderClockSection();
+  const alert = $("alarm-alert");
+  const items = $("alarm-alert-items");
+  if (!alert.open) {
+    items.replaceChildren();
+    $("alarm-alert-title").textContent = due.length && dueReminders.length ? "Avisos" :
+      due.length ? (due.length === 1 ? "Alarma" : "Alarmas") :
+        dueReminders.length === 1 ? "Recordatorio" : "Recordatorios";
+    alert.showModal();
+  } else {
+    $("alarm-alert-title").textContent = "Avisos";
+  }
+  items.append(...due.map(alarm => node("li", "", `${alarm.time} · ${alarm.label}`)),
+    ...dueReminders.map(reminder => node("li", "", `${reminder.time} · ${reminder.title}`)));
   stopAlarmAudio();
   beepAlarm();
   ringTimer = setInterval(beepAlarm, 1400);
@@ -2913,8 +2977,51 @@ function checkAlarms(now) {
 function resetCalendarForm() {
   editingEvent = undefined;
   $("calendar-form").reset();
-  $("save-calendar-event").textContent = "Añadir al calendario";
+  $("save-calendar-event").textContent = "Añadir";
+  $("save-calendar-event").setAttribute("aria-label", "Añadir al calendario");
   $("cancel-calendar-event").hidden = true;
+}
+
+function calendarEntryParts(title) {
+  const match = /^(\d\d:\d\d) (.+)$/.exec(title);
+  return match ? { time: match[1], title: match[2] } : { time: "", title };
+}
+
+function openReminderEditor(day = localDay(new Date()), item) {
+  editingReminder = item?.id;
+  $("reminder-form").reset();
+  $("reminder-day").value = day;
+  $("reminder-time").value = item?.time ?? "";
+  $("reminder-title").value = item?.title ?? "";
+  $("reminder-status").textContent = "";
+  $("save-reminder").textContent = item ? "Guardar cambios" : "Guardar recordatorio";
+  $("cancel-reminder").hidden = !item;
+}
+
+function renderReminders() {
+  updateAlarmIndicator();
+  const ordered = [...reminders].sort((left, right) =>
+    Number(!!left.alerted) - Number(!!right.alerted) || (left.day + left.time).localeCompare(right.day + right.time));
+  const rows = ordered.map(item => {
+    const row = node("li", "clock-row");
+    const info = node("div", "clock-row-info");
+    const date = calendarDateFormat.format(new Date(item.day + "T12:00:00"));
+    info.append(node("strong", "", item.title),
+      node("small", "", `${date} · ${item.time}${item.alerted ? " · Avisado" : ""}`));
+    const actions = node("div", "clock-row-actions");
+    actions.append(button("Editar", () => {
+      openReminderEditor(item.day, item);
+      $("reminder-title").focus();
+    }, "quiet"), button("Quitar", () => {
+      reminders = reminders.filter(reminder => reminder.id !== item.id);
+      if (editingReminder === item.id) openReminderEditor();
+      persist();
+      renderReminders();
+    }, "quiet"));
+    row.append(info, actions);
+    return row;
+  });
+  $("reminder-list").replaceChildren(...(rows.length ? rows : [node("li", "clock-empty", "No hay recordatorios.")]));
 }
 
 function renderCalendar(focusDay = false) {
@@ -2929,6 +3036,7 @@ function renderCalendar(focusDay = false) {
   grid.replaceChildren();
   for (let blank = 0; blank < (first.getDay() + 6) % 7; blank++) grid.append(node("span"));
   const eventDays = new Set(calendarEvents.map(event => event.day));
+  const reminderDays = new Set(reminders.map(item => item.day));
   for (let day = 1; day <= days; day++) {
     const date = new Date(year, month, day);
     const key = localDay(date);
@@ -2937,19 +3045,29 @@ function renderCalendar(focusDay = false) {
       resetCalendarForm();
       renderCalendar(true);
     }, eventDays.has(key) ? "quiet has-events" : "quiet");
-    control.setAttribute("aria-label", calendarDateFormat.format(date));
+    if (reminderDays.has(key)) control.classList.add("has-reminders");
+    const marker = [eventDays.has(key) && "con citas", reminderDays.has(key) && "con recordatorios"].filter(Boolean);
+    control.setAttribute("aria-label", [calendarDateFormat.format(date), ...marker].join(", "));
     control.setAttribute("aria-pressed", String(key === selected));
     if (key === today) control.setAttribute("aria-current", "date");
     grid.append(control);
     if (focusDay && key === selected) control.focus();
   }
   $("calendar-day-title").textContent = calendarDateFormat.format(calendarDate);
-  const rows = calendarEvents.filter(event => event.day === selected).map(event => {
-    const row = node("li", "field-row");
-    row.append(node("span", "", event.title), button("Editar", () => {
+  const rows = calendarEvents.filter(event => event.day === selected)
+    .sort((left, right) => left.title.localeCompare(right.title, "es", { numeric: true })).map(event => {
+    const row = node("li", "clock-row");
+    const info = node("div", "clock-row-info");
+    const { time, title } = calendarEntryParts(event.title);
+    info.append(node("strong", "", title));
+    if (time) info.append(node("small", "", time));
+    const actions = node("div", "clock-row-actions");
+    actions.append(button("Editar", () => {
       editingEvent = event.id;
-      $("calendar-event-title").value = event.title;
+      $("calendar-event-title").value = title;
+      $("calendar-event-time").value = time;
       $("save-calendar-event").textContent = "Guardar cambios";
+      $("save-calendar-event").setAttribute("aria-label", "Guardar cambios");
       $("cancel-calendar-event").hidden = false;
       $("calendar-event-title").focus();
     }, "quiet"), button("Quitar", () => {
@@ -2958,9 +3076,23 @@ function renderCalendar(focusDay = false) {
       persist();
       renderCalendar();
     }, "quiet"));
+    row.append(info, actions);
     return row;
   });
-  $("calendar-events").replaceChildren(...(rows.length ? rows : [node("li", "", "Sin citas ni notas.")]));
+  for (const item of reminders.filter(reminder => reminder.day === selected).sort((a, b) => a.time.localeCompare(b.time))) {
+    const row = node("li", "clock-row");
+    const info = node("div", "clock-row-info");
+    info.append(node("strong", "", item.title), node("small", "", `${item.time} · ${item.alerted ? "Avisado" : "Recordatorio"}`));
+    const actions = node("div", "clock-row-actions");
+    actions.append(button("Editar", () => {
+      showClockSection("reminders");
+      openReminderEditor(item.day, item);
+      $("reminder-title").focus();
+    }, "quiet"));
+    row.append(info, actions);
+    rows.push(row);
+  }
+  $("calendar-events").replaceChildren(...(rows.length ? rows : [node("li", "clock-empty", "Sin citas ni recordatorios.")]));
 }
 
 function voiceCalendar({ operation, day, label, time }) {
@@ -2973,8 +3105,8 @@ function voiceCalendar({ operation, day, label, time }) {
     return "El " + when + " tienes " + entries.map(item => item.title).sort().join(". ") + ".";
   }
   if (operation === "open") {
-    showClockSection(true);
-    if (!$("clock-tools").open) openClock();
+    if (!$("clock-tools").open) openClock("calendar");
+    else showClockSection("calendar");
     calendarDate = date;
     resetCalendarForm();
     renderCalendar(true);
@@ -2999,29 +3131,38 @@ function voiceCalendar({ operation, day, label, time }) {
   return operation === "add" ? "Anotado para el " + when + ". " + title + "." : "Cita eliminada.";
 }
 
-function showClockSection(calendar) {
-  $("alarm-tools").hidden = calendar;
-  $("calendar-tools").hidden = !calendar;
-  $("show-alarms").setAttribute("aria-pressed", String(!calendar));
-  $("show-calendar").setAttribute("aria-pressed", String(calendar));
+function renderClockSection() {
+  if (clockSection === "calendar") renderCalendar();
+  else if (clockSection === "reminders") renderReminders();
+  else renderAlarms();
 }
 
-function openClock() {
+function showClockSection(section) {
+  clockSection = section;
+  for (const [tab, panel] of [["alarms", "alarm-tools"], ["calendar", "calendar-tools"], ["reminders", "reminder-tools"]]) {
+    $(panel).hidden = tab !== section;
+    $("show-" + tab).setAttribute("aria-pressed", String(tab === section));
+  }
+  renderClockSection();
+}
+
+function openClock(section = clockSection) {
+  if ($("clock-tools").open) return;
   activateAlarmAudio();
   resetAlarmForm();
   resetCalendarForm();
+  openReminderEditor();
   calendarDate = new Date();
-  renderAlarms();
-  renderCalendar();
+  showClockSection(section);
   $("clock-tools").showModal();
 }
-$("open-clock").addEventListener("click", openClock);
+$("open-clock").addEventListener("click", () => openClock());
 $("alarm-indicator").addEventListener("click", () => {
-  showClockSection(false);
-  openClock();
+  openClock(alarms.some(alarm => alarm.enabled) ? "alarms" : "reminders");
 });
-$("show-alarms").addEventListener("click", () => showClockSection(false));
-$("show-calendar").addEventListener("click", () => showClockSection(true));
+for (const tab of ["alarms", "calendar", "reminders"]) {
+  $("show-" + tab).addEventListener("click", () => showClockSection(tab));
+}
 document.addEventListener("pointerup", activateAlarmAudio, { once: true });
 document.addEventListener("keydown", activateAlarmAudio, { once: true });
 $("cancel-alarm").addEventListener("click", resetAlarmForm);
@@ -3054,12 +3195,23 @@ for (const [id, delta] of [["calendar-prev", -1], ["calendar-next", 1]]) {
     renderCalendar();
   });
 }
+$("calendar-today").addEventListener("click", () => {
+  calendarDate = new Date();
+  resetCalendarForm();
+  renderCalendar(true);
+});
+$("calendar-add-reminder").addEventListener("click", () => {
+  showClockSection("reminders");
+  openReminderEditor(localDay(calendarDate));
+  $("reminder-title").focus();
+});
 $("cancel-calendar-event").addEventListener("click", resetCalendarForm);
 $("calendar-form").addEventListener("submit", event => {
   event.preventDefault();
   const title = $("calendar-event-title").value.trim();
+  const time = $("calendar-event-time").value;
   if (!title) return;
-  const entry = { id: editingEvent ?? crypto.randomUUID(), day: localDay(calendarDate), title };
+  const entry = { id: editingEvent ?? crypto.randomUUID(), day: localDay(calendarDate), title: time ? time + " " + title : title };
   calendarEvents = editingEvent ? calendarEvents.map(item => item.id === entry.id ? entry : item) :
     [...calendarEvents, entry];
   persist();
@@ -3067,12 +3219,33 @@ $("calendar-form").addEventListener("submit", event => {
   renderCalendar();
 });
 
+$("cancel-reminder").addEventListener("click", () => openReminderEditor());
+$("reminder-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const title = $("reminder-title").value.trim();
+  const day = $("reminder-day").value;
+  const time = $("reminder-time").value;
+  const deadline = new Date(day + "T" + time).getTime();
+  if (!title || !Number.isFinite(deadline)) return;
+  if (deadline <= Date.now()) {
+    $("reminder-status").textContent = "Elige una fecha y una hora futuras.";
+    return;
+  }
+  const item = { id: editingReminder ?? crypto.randomUUID(), title, day, time };
+  reminders = editingReminder ? reminders.map(reminder => reminder.id === item.id ? item : reminder) : [...reminders, item];
+  persist();
+  renderReminders();
+  openReminderEditor(day);
+  $("reminder-status").textContent = "Recordatorio guardado.";
+});
+
 function updateClock() {
   const now = new Date();
-  $("clock").textContent = now.toLocaleTimeString("es", { timeStyle: "short" });
-  $("date").textContent = now.toLocaleDateString("es", {
-    weekday: "long", day: "numeric", month: "long",
-  });
+  const minute = localDay(now) + "T" + localMinute(now);
+  if (minute === lastClockMinute) return;
+  lastClockMinute = minute;
+  updateText($("clock"), clockTimeFormat.format(now));
+  updateText($("date"), clockDateFormat.format(now));
   checkAlarms(now);
 }
 updateClock();

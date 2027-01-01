@@ -9,6 +9,60 @@ const path = require("node:path");
 const { chromium } = require("playwright");
 const Upic = require("../upic.js");
 
+test("El reloj conserva alarmas, agenda citas y avisa de recordatorios guardados", { timeout: 25000 }, async t => {
+  const config = path.join(tmpdir(), `upic-clock-browser-${process.pid}.json`);
+  const server = spawn(process.env.PYTHON || "python",
+    ["-B", "panel.py", "--demo", "--config", config, "--port", "0"],
+    { cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    const closed = once(server, "close");
+    if (server.kill()) await closed;
+  });
+  const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
+  const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+  page.setDefaultTimeout(7500);
+  await page.clock.install({ time: new Date(2030, 0, 10, 9, 0) });
+  await page.goto(base);
+  await page.tap("#open-clock");
+  await page.fill("#alarm-time", "09:01");
+  await page.fill("#alarm-label", "Abrir taller");
+  await page.getByRole("button", { name: "Añadir alarma", exact: true }).tap();
+  await page.locator("#alarm-list").getByText("Abrir taller").waitFor();
+  await page.getByRole("button", { name: "Calendario", exact: true }).tap();
+  await page.fill("#calendar-event-title", "Visita");
+  await page.fill("#calendar-event-time", "12:30");
+  await page.getByRole("button", { name: "Añadir al calendario", exact: true }).tap();
+  await page.locator("#calendar-events").getByText("Visita", { exact: true }).waitFor();
+  assert.equal(await page.locator("#calendar-events").getByText("12:30", { exact: true }).count(), 1);
+  await page.getByRole("button", { name: "Mes siguiente" }).tap();
+  await page.getByRole("button", { name: "Hoy", exact: true }).tap();
+  const addReminder = page.getByRole("button", { name: "Añadir recordatorio", exact: true });
+  const action = await addReminder.boundingBox();
+  const clockWindow = await page.locator("#clock-tools").boundingBox();
+  assert.ok(action.y + action.height <= clockWindow.y + clockWindow.height);
+  await addReminder.tap();
+  assert.equal(await page.inputValue("#reminder-day"), "2030-01-10");
+  await page.fill("#reminder-title", "Revisar el correo");
+  await page.fill("#reminder-time", "09:02");
+  await page.getByRole("button", { name: "Guardar recordatorio", exact: true }).tap();
+  await page.getByText("Recordatorio guardado.", { exact: true }).waitFor();
+  await page.reload();
+  await page.tap("#open-clock");
+  await page.getByRole("button", { name: "Recordatorios", exact: true }).tap();
+  await page.locator("#reminder-list").getByText("Revisar el correo", { exact: true }).waitFor();
+  await page.clock.fastForward(60_000);
+  await page.locator("#alarm-alert-items").getByText("09:01 · Abrir taller", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Silenciar", exact: true }).tap();
+  await page.clock.fastForward(60_000);
+  await page.locator("#alarm-alert-items").getByText("09:02 · Revisar el correo", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Silenciar", exact: true }).tap();
+  await page.locator("#reminder-list").getByText(/Avisado/).waitFor();
+  assert.equal(await page.locator("#alarm-alert").isVisible(), false);
+});
+
 test("El monitor de recursos muestra las cuatro tarjetas, componentes y lecturas actualizadas", { timeout: 20000 }, async t => {
   const directory = await mkdtemp(path.join(tmpdir(), "upic-system-monitor-"));
   const server = spawn(process.env.PYTHON || "python",
@@ -448,6 +502,14 @@ test("Conserva el foco al actualizar una tarjeta y permite probar una cámara en
     await favorites.getByRole("button", { name: "Blanco", exact: true }).tap();
     await page.getByText("#FFFFFF", { exact: true }).waitFor();
     assert.equal(await favorites.getByRole("button", { name: "Blanco" }).getAttribute("aria-pressed"), "true");
+    for (const [name, value] of [["Cálida", "2700"], ["Neutra", "4000"], ["Fría", "6500"]]) {
+      const response = page.waitForResponse(item => item.url().endsWith("/api/light") && item.request().method() === "POST");
+      await favorites.getByRole("button", { name, exact: true }).tap();
+      const applied = await response;
+      assert.equal(applied.request().postDataJSON().setting, "temperature");
+      await page.getByText(value + " K", { exact: true }).waitFor();
+      assert.equal(await page.getByLabel("Temperatura de color").inputValue(), value);
+    }
     await favorites.getByRole("button", { name: "#2266CC", exact: true }).tap();
     await page.getByRole("button", { name: "Quitar color", exact: true }).tap();
     assert.equal(await favorites.getByRole("button", { name: "#2266CC", exact: true }).count(), 0);

@@ -1,5 +1,12 @@
 # Historial de versiones
 
+## 0.1.13
+
+- **Reloj.** Alarmas con una vista renovada, calendario con agenda del día y citas con hora opcional.
+- **Recordatorios.** Avisos con fecha y hora que se pueden crear desde el calendario. Upic conserva los avisados.
+- **Luces.** Los favoritos ofrecen luz Cálida, Neutra y Fría dentro del rango de la bombilla.
+- **Cámaras en la Pi.** El instalador de go2rtc compila el parche de movimiento de la Xiaomi 2K Pro, conserva la configuración y restaura el ejecutable anterior si falla la actualización.
+
 ## 0.1.12
 
 - **Luces.** La ficha muestra el color leído, sus controles y los colores preferidos. Incluye Blanco y permite guardar colores propios.
