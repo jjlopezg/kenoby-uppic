@@ -186,7 +186,9 @@ class XiaomiTests(unittest.TestCase):
                       "kind": "plug", "siid": 2, "piid": 1}
             with self.assertRaisesRegex(ValueError, "token miIO"):
                 panel.preview_device(fields)
-            with patch.object(miot, "power", return_value=False) as power:
+            with patch.object(miot, "power", return_value=False) as power, patch.object(
+                miot, "plug_controls", return_value={"on": False, "controls": {}, "metrics": {"power": 0}}
+            ):
                 token = "b" * 32
                 self.assertFalse(panel.preview_device({**fields, "token": token})["on"])
                 saved = panel.add_integration_device({**fields, "token": token})

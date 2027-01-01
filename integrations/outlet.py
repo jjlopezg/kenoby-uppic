@@ -1,8 +1,20 @@
 """Common controls and measurements for outlet integrations."""
 
 import math
+from ipaddress import IPv4Address
 
 from .lighting import setting_value
+
+
+def local_address(host):
+    try:
+        address = IPv4Address(host) if isinstance(host, str) else None
+    except ValueError:
+        return None
+    if address and address.is_private and not (address.is_loopback or address.is_reserved or address.is_unspecified
+                                               or address.is_link_local or address.is_multicast):
+        return str(address)
+    return None
 
 
 def reading(value):

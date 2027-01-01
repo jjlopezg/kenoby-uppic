@@ -10,23 +10,28 @@
   const cancelTraining = $("voice-cancel-training");
   const test = $("voice-test");
   const forget = $("voice-forget");
-  const validWord = /^\p{L}[\p{L}\p{M}]{1,23}$/u;
-  let settings = { enabled: false, device: "", templates: [], word: "Upic" };
+  const assistant = $("voice-assistant");
+  const prepare = $("voice-prepare");
+  const validWord = /^(?=.{2,24}$)\p{L}[\p{L}\p{M}]*(?: \p{L}[\p{L}\p{M}]*)?$/u;
+  let settings = { enabled: false, device: "", templates: [], word: "Hola Upic", assistant: "local" };
   try { settings = { ...settings, ...JSON.parse(localStorage.getItem(key)) }; } catch {}
   if (!Upic.valid(settings.templates)) {
     settings.templates = [];
     settings.enabled = false;
   }
-  if (!validWord.test(settings.word)) settings.word = "Upic";
+  if (!validWord.test(settings.word)) settings.word = "Hola Upic";
+  if (!["local", "openai", "claude"].includes(settings.assistant)) settings.assistant = "local";
   let session;
   let attempt = 0;
   let connecting = false;
   let retryTimer;
   let microphoneRetries = 0;
   let activeMode = "";
-  let keyAvailable;
+  let engineAvailable;
+  let preparing = false;
   checkbox.checked = Boolean(settings.enabled);
   word.value = settings.word;
+  assistant.value = settings.assistant;
 
   function remember() {
     try { localStorage.setItem(key, JSON.stringify(settings)); }
@@ -40,12 +45,12 @@
     train.disabled = Boolean(mode);
     $("voice-enabled-label").textContent = settings.templates.length ?
       "Activar órdenes con «" + settings.word + "»" : "Activar órdenes de voz";
-    test.textContent = mode === "test" ? "Terminar prueba" : "Probar palabra";
+    test.textContent = mode === "test" ? "Terminar prueba" : "Probar frase";
     const calibrated = settings.templates.length === 3;
-    checkbox.disabled = Boolean(mode) || (!checkbox.checked && (!calibrated || keyAvailable !== true));
-    $("voice-orders-help").textContent = !calibrated ? "Calibra la palabra para habilitar las órdenes." :
-      keyAvailable === false ? "Guarda una clave de OpenAI para habilitar las órdenes." :
-        keyAvailable === undefined ? "Comprobando la clave de OpenAI…" : "";
+    checkbox.disabled = Boolean(mode) || (!checkbox.checked && (!calibrated || engineAvailable !== true));
+    $("voice-orders-help").textContent = !calibrated ? "Calibra la frase para habilitar las órdenes." :
+      engineAvailable === false ? "Prepara Vosk y Piper para habilitar las órdenes." :
+        engineAvailable === undefined ? "Comprobando el motor local…" : "";
     test.disabled = !calibrated || mode === "train";
     word.disabled = Boolean(mode);
     selector.disabled = Boolean(mode);
@@ -87,21 +92,40 @@
       previous.capture.disconnect();
       previous.abort.abort();
       for (const track of previous.stream.getTracks()) track.stop();
+      previous.speech?.stop();
       previous.context.close().catch(() => {});
-      if (previous.speaking) window.speechSynthesis?.cancel();
     }
     status("off", detail);
   }
 
-  function speak(current, message) {
+  async function speak(current, message) {
     if (session !== current) return;
     notify(message);
-    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
     current.speaking = true;
-    const speech = new SpeechSynthesisUtterance(message);
-    speech.lang = "es-ES";
-    speech.onend = speech.onerror = () => { current.speaking = false; };
-    window.speechSynthesis.speak(speech);
+    try {
+      const response = await panelFetch("/api/voice/speech", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        signal: current.abort.signal, body: JSON.stringify({ text: message.slice(0, 200) }),
+      });
+      if (!response.ok) throw new Error("Piper no pudo leer la respuesta.");
+      const audio = await current.context.decodeAudioData(await response.arrayBuffer());
+      if (session !== current || current.track.muted || current.track.readyState !== "live") {
+        current.speaking = false;
+        return;
+      }
+      const speech = current.context.createBufferSource();
+      current.speech = speech;
+      speech.buffer = audio;
+      speech.connect(current.context.destination);
+      speech.onended = () => {
+        speech.disconnect();
+        current.speech = undefined;
+        current.speaking = false;
+      };
+      speech.start();
+    } catch {
+      current.speaking = false;
+    }
   }
 
   async function applyCommand(current, result) {
@@ -142,7 +166,8 @@
     const timeout = setTimeout(() => current.abort.abort(), 44000);
     try {
       const scenes = sceneVoiceHeader();
-      const headers = scenes ? { "X-Upic-Voice-Scenes": scenes } : undefined;
+      const headers = { "X-Upic-Voice-Assistant": current.assistant };
+      if (scenes) headers["X-Upic-Voice-Scenes"] = scenes;
       const response = await panelFetch("/api/voice/command", {
         method: "POST", body: clip, signal: current.abort.signal, headers,
       });
@@ -219,11 +244,11 @@
     let context;
     try {
       if (!mode) {
-        const server = await request("/api/voice");
+        const server = await request("/api/voice?assistant=" + settings.assistant);
         if (!server.available) {
           settings.enabled = checkbox.checked = false;
           remember();
-          throw new Error("Falta la clave de OpenAI. Puedes calibrar y probar la palabra sin conexión.");
+          throw new Error("Prepara Vosk y Piper en este menú. Puedes calibrar la frase antes.");
         }
       }
       if (token !== attempt) return;
@@ -250,7 +275,7 @@
       const capture = new AudioWorkletNode(context, "upic-capture", { channelCount: 1, channelCountMode: "explicit" });
       const detector = new Upic.Detector(mode === "train" ? [] : settings.templates);
       const current = { stream, track, context, capture, detector, mode, word: chosenWord,
-        enrolled: [], abort: new AbortController() };
+        assistant: settings.assistant, enrolled: [], abort: new AbortController() };
       session = current;
       capture.port.onmessage = event => listen(current, event.data);
       capture.onprocessorerror = () => { if (session === current) stop("Error de captura."); };
@@ -289,7 +314,7 @@
     }
   }
 
-  // Training and testing are isolated from the command workflow, even without an API key.
+  // Training and testing use only the browser's local activation detector.
   function localMode(mode, chosenWord) {
     const cancel = session?.mode === mode || connecting;
     stop("Escucha desactivada.");
@@ -301,7 +326,7 @@
     event.preventDefault();
     const chosen = word.value.trim().normalize("NFC");
     if (!validWord.test(chosen)) {
-      $("voice-message").textContent = "Escribe una palabra de entre 2 y 24 letras.";
+      $("voice-message").textContent = "Escribe una o dos palabras de hasta 24 caracteres.";
       return;
     }
     word.value = chosen;
@@ -313,7 +338,7 @@
     settings.enabled = checkbox.checked = false;
     settings.templates = [];
     remember();
-    stop("Patrón borrado. Escribe una palabra y pulsa Intro.");
+    stop("Patrón borrado. Escribe una frase y pulsa Intro.");
   };
   function stopLocalMode() {
     if (!settings.enabled && (session || connecting)) stop("Escucha desactivada.");
@@ -332,23 +357,57 @@
   status("off", settings.templates.length ? "Escucha desactivada." : "Micrófono apagado.");
 
   function showKeyStatus(result) {
-    keyAvailable = result.available;
+    engineAvailable = result.available;
     buttons(activeMode);
+    $("voice-engine-status").textContent = preparing ? "Preparando Vosk y Piper…" :
+      result.available ? "Vosk y Piper listos." : "Descarga los modelos una vez para usar la voz sin Internet.";
+    prepare.disabled = preparing || result.available;
     const environment = result.source === "environment";
     $("voice-key").disabled = environment;
     $("voice-key-save").disabled = environment;
-    $("voice-key-status").textContent = environment ? "Clave configurada mediante OPENAI_API_KEY." :
-      result.available ? "Clave guardada en el panel. Puedes sustituirla aquí." : "No hay una clave configurada.";
+    $("voice-key-status").textContent = environment ? "Clave configurada mediante una variable de entorno." :
+      result.assistantAvailable ? "Clave guardada en el panel. Puedes sustituirla aquí." : "No hay una clave configurada.";
   }
 
   async function refreshKeyStatus() {
-    try { showKeyStatus(await request("/api/voice")); }
+    const selected = settings.assistant;
+    const external = selected !== "local";
+    $("voice-key-form").hidden = !external;
+    $("voice-assistant-help").hidden = !external;
+    $("voice-key-label").textContent = selected === "claude" ? "Clave de la API de Claude" : "Clave de la API de OpenAI";
+    try {
+      const result = await request("/api/voice?assistant=" + selected);
+      if (settings.assistant === selected) showKeyStatus(result);
+    }
     catch (error) {
-      keyAvailable = false;
+      if (settings.assistant !== selected) return;
+      engineAvailable = false;
       buttons(activeMode);
-      $("voice-key-status").textContent = error.message;
+      $("voice-engine-status").textContent = error.message;
     }
   }
+
+  prepare.addEventListener("click", async () => {
+    preparing = prepare.disabled = true;
+    $("voice-engine-status").textContent = "Preparando Vosk y Piper…";
+    try {
+      await request("/api/voice/prepare", {});
+      preparing = false;
+      await refreshKeyStatus();
+    } catch (error) {
+      preparing = prepare.disabled = false;
+      $("voice-engine-status").textContent = error.message;
+    }
+  });
+
+  assistant.addEventListener("change", () => {
+    settings.assistant = assistant.value;
+    $("voice-key-form").reset();
+    remember();
+    stop("Asistente actualizado.");
+    refreshKeyStatus();
+    if (settings.enabled) start();
+  });
 
   $("voice-key-form").addEventListener("submit", async event => {
     event.preventDefault();
@@ -357,7 +416,8 @@
     input.value = "";
     $("voice-key-save").disabled = true;
     try {
-      showKeyStatus(await request("/api/voice/key", { key: value }));
+      await request("/api/voice/key", { key: value, provider: settings.assistant });
+      await refreshKeyStatus();
     } catch (error) {
       $("voice-key-save").disabled = input.disabled;
       $("voice-key-status").textContent = error.message;

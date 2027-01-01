@@ -210,8 +210,11 @@ class SavedDevicesTests(unittest.TestCase):
                 panel.add_integration_device(fields)
         self.assertEqual(self.path.read_text(encoding="utf-8"), self.original)
 
-        with patch.object(miot, "power", return_value=False):
+        with patch.object(miot, "power", return_value=False), patch.object(
+            miot, "light_controls", return_value={"on": False, "controls": {"brightness": {"value": 60}}}
+        ):
             self.assertFalse(panel.preview_device(fields)["on"])
+            self.assertIn("brightness", panel.preview_device(fields)["controls"])
             self.assertEqual(panel.add_integration_device(fields)["id"], "luz-salon")
         with self.assertRaisesRegex(ValueError, "conexión cambió"):
             panel.add_integration_device(fields)
@@ -228,6 +231,8 @@ class SavedDevicesTests(unittest.TestCase):
             panel.add_integration_device({"plugin": "miot"})
         with patch.object(miot, "discover", side_effect=lambda demo: [{"host": "192.0.2.63" if demo else "192.168.1.133"}]), \
                 patch("integrations.tapo.discover", return_value=[]), \
+                patch("integrations.shelly.discover", return_value=[]), \
+                patch("integrations.tuya.discover", return_value=[]), \
                 patch("integrations.yeelight.discover", return_value=[]):
             self.assertEqual(panel.discover_integrations()["devices"][0]["host"], "192.0.2.63")
             panel.active_requests = 1

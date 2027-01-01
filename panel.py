@@ -14,10 +14,8 @@ import json
 import math
 import os
 from pathlib import Path
-import platform
 import re
 import shutil
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -30,13 +28,15 @@ from copy import deepcopy
 
 from integrations import (
     CONNECTION_PROVIDERS, DRIVERS, card_type, connection_provider_id, device_kinds, device_types,
-    bluetooth, miot, plugin_connection_id, programs, shelly, xiaomi_ble,
+    bluetooth, miot, plugin_connection_id, programs, shelly, tuya, xiaomi_ble,
 )
 from integrations.lighting import choice, color, setting_value, slider
 from integrations.outlet import plug_setting_value
 from integrations import go2rtc_install
 import voice
+from voice_local import LocalVoice
 from sensor_history import ENERGY_UNITS, PERIODS, SAMPLE_SECONDS, SensorHistory, energy_key, source_id
+from system_resources import SystemResources
 
 
 ROOT = Path(__file__).resolve().parent
@@ -45,6 +45,7 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/panel.css": ("panel.css", "text/css"),
     "/panel.js": ("panel.js", "text/javascript"),
+    "/appearance.js": ("appearance.js", "text/javascript"),
     "/scenes.js": ("scenes.js", "text/javascript"),
     "/voice.js": ("voice.js", "text/javascript"),
     "/upic.js": ("upic.js", "text/javascript"),
@@ -69,6 +70,8 @@ DIAGNOSTIC_OPERATIONS = {
     "/api/voice": "Configuración de voz",
     "/api/voice/key": "Guardar la clave de voz",
     "/api/voice/command": "Procesar una orden de voz",
+    "/api/voice/prepare": "Preparar voz local",
+    "/api/voice/speech": "Leer una respuesta de voz",
     "/api/network": "Estado de la red",
     "/api/wifi": "Consultar Wi-Fi",
     "/api/wifi/scan": "Buscar redes Wi-Fi",
@@ -96,7 +99,7 @@ DIAGNOSTIC_HINTS = {
     "/api/integrations/identify": "Comprueba la IP y el token del dispositivo.",
     "/api/devices/preview": "Comprueba los datos de conexión y que el equipo esté disponible.",
     "/api/integrations/discover": "Comprueba la red local o el adaptador Bluetooth, según el método elegido.",
-    "/api/voice/command": "Revisa Ajustes → Voz y la conexión a Internet.",
+    "/api/voice/command": "Revisa el estado del motor de voz y del asistente seleccionado en Ajustes → Voz.",
     "/api/wifi": "Comprueba que NetworkManager esté disponible.",
     "/api/wifi/scan": "Comprueba el adaptador Wi-Fi y NetworkManager.",
 }
@@ -105,13 +108,6 @@ BROWSER_DIAGNOSTICS = {
     "microphone-unavailable": ("Voz", "No se pudo usar el micrófono. Revisa la conexión y el dispositivo seleccionado."),
     "scene-incomplete": ("Escenas", "Una escena quedó incompleta. Revisa el estado de los dispositivos incluidos."),
 }
-
-
-def optional_text(path):
-    try:
-        return Path(path).read_text(encoding="utf-8").strip("\x00\n ")
-    except (OSError, UnicodeError):
-        return ""
 
 
 def secret_field(field):
@@ -293,10 +289,12 @@ class Panel:
         self.discovery_lock = Lock()
         self.program_picker_lock = Lock()
         self.voice_lock = Lock()
+        self.local_voice = LocalVoice(config_dir)
         self.diagnostic_lock = Lock()
         self.diagnostics = OrderedDict()
         self.record_event("info", "Sistema", f"Upic {VERSION} iniciado.")
         self.sensor_history = SensorHistory(config_dir / ".sensor-history.sqlite3")
+        self.system_resources = SystemResources()
         self.history_wake = Event()
         self.ble = xiaomi_ble.Scanner()
         self.go2rtc = go2rtc_install.Go2RTCInstall(simulate_go2rtc)
@@ -462,48 +460,7 @@ class Panel:
             driver = DRIVERS.get(device.get("driver"))
             controls = getattr(driver, f"{kind}_controls", None)
             if self.demo:
-                on = self.demo_power[key]
-                profile = device.get("demo_profile")
-                if kind == "plug":
-                    matter_meter = profile == "matter-meter" or (
-                        device.get("driver") == "matter" and device.get("entity") == "switch.enchufe_matter_demo"
-                    )
-                    # The Mesa demo card was shipped before it had a metering flag.
-                    legacy_meter = key == "enchufe-mesa" and not device.get("driver") and not profile
-                    tapo_meter = device.get("demo_meter", legacy_meter or (
-                        device.get("driver") == "tapo" and device.get("host") == "192.0.2.61"
-                    ))
-                    options = self.demo_plug_settings.setdefault(key, {
-                        "auto_off": {"type": "toggle", "value": False},
-                        "auto_off_minutes": {"type": "number", "value": 30, "min": 1, "max": 1440},
-                        "child_lock": {"type": "toggle", "value": False},
-                    } if tapo_meter else {})
-                    if change:
-                        options[change[0]]["value"] = plug_setting_value(options, change)
-                    metrics = {}
-                    if matter_meter or driver is shelly:
-                        metrics = {"power": 24.7 if on else 0, "total": 1.284,
-                                   "voltage": 230.1, "current": 0.107 if on else 0, "frequency": 50}
-                    elif tapo_meter:
-                        metrics = {"power": 38.6 if on else 0, "today": 0.184, "month": 3.275}
-                    return {"on": on, "controls": deepcopy(options), "metrics": metrics, "demo": True}
-                tapo_color = profile == "tapo-color" or (
-                    device.get("driver") == "tapo" and device.get("host") == "192.0.2.62"
-                )
-                if key not in self.demo_light_settings:
-                    defaults = {}
-                    if tapo_color or callable(controls):
-                        defaults.update(brightness=slider(70, 1, 100), temperature=slider(3000, 1700, 6500),
-                                        color=color(0xFFD19A))
-                    if tapo_color:
-                        defaults.update(preset=choice("Lectura", ["Lectura", "Descanso"]),
-                                        effect=choice("Sin efecto", ["Sin efecto", "Cambio de color"]))
-                    self.demo_light_settings[key] = defaults
-                options = self.demo_light_settings[key]
-                if change:
-                    value = setting_value(options, change)
-                    options[change[0]]["value"] = f"#{value:06x}" if change[0] == "color" else value
-                return {"on": on, "controls": deepcopy(options), "demo": True}
+                return self.demo_device_controls(device, change, key)
             if driver is None:
                 if change:
                     raise ValueError("Configura el dispositivo en Ajustes.")
@@ -515,6 +472,48 @@ class Panel:
                 raise ValueError("Esta conexión solo ofrece encendido y apagado.")
             on = driver.power(device, secrets=credentials) if credentials is not None else driver.power(device)
             return {"on": on, "controls": {}}
+
+    def demo_device_controls(self, device, change=None, key=None):
+        on = self.demo_power.get(key, False)
+        driver, kind, profile = device.get("driver"), device["kind"], device.get("demo_profile")
+        options, metrics = {}, {}
+        if kind == "plug":
+            matter_meter = profile == "matter-meter" or (
+                driver == "matter" and device.get("entity") == "switch.enchufe_matter_demo"
+            )
+            # The Mesa demo card was shipped before it had a metering flag.
+            tapo_meter = device.get("demo_meter", (
+                key == "enchufe-mesa" and not driver and not profile
+                or driver == "tapo" and device.get("host") == "192.0.2.61"
+            ))
+            if tapo_meter:
+                options = {"auto_off": {"type": "toggle", "value": False},
+                           "auto_off_minutes": {"type": "number", "value": 30, "min": 1, "max": 1440},
+                           "child_lock": {"type": "toggle", "value": False}}
+            if matter_meter or driver == shelly.ID:
+                metrics = {"power": 24.7 if on else 0, "total": 1.284,
+                           "voltage": 230.1, "current": 0.107 if on else 0, "frequency": 50}
+            elif tapo_meter:
+                metrics = {"power": 38.6 if on else 0, "today": 0.184, "month": 3.275}
+            elif driver == tuya.ID:
+                metrics = {"power": 24.7 if on else 0, "voltage": 230.1, "current": 0.107 if on else 0}
+            if key is not None:
+                options = self.demo_plug_settings.setdefault(key, options)
+            if change:
+                options[change[0]]["value"] = plug_setting_value(options, change)
+        elif kind == "light":
+            tapo_color = profile == "tapo-color" or (driver == "tapo" and device.get("host") == "192.0.2.62")
+            if tapo_color or callable(getattr(DRIVERS.get(driver), "light_controls", None)):
+                options.update(brightness=slider(70, 1, 100), temperature=slider(3000, 1700, 6500), color=color(0xFFD19A))
+            if tapo_color:
+                options.update(preset=choice("Lectura", ["Lectura", "Descanso"]),
+                               effect=choice("Sin efecto", ["Sin efecto", "Cambio de color"]))
+            if key is not None:
+                options = self.demo_light_settings.setdefault(key, options)
+            if change:
+                value = setting_value(options, change)
+                options[change[0]]["value"] = f"#{value:06x}" if change[0] == "color" else value
+        return {"on": on, "controls": deepcopy(options), "metrics": metrics, "demo": True}
 
     def device_credentials(self, device):
         if device.get("connection_id"):
@@ -670,7 +669,7 @@ class Panel:
             raise ValueError("Selecciona una integración instalada.")
         connection = self.connection_for(data, plugin)
         settings = {**data, **({"host": connection["host"]} if connection and "host" in connection else {})}
-        device = {"kind": plugin.KIND, **plugin.device_config(settings, self.demo)}
+        device = {"driver": plugin.ID, "kind": plugin.KIND, **plugin.device_config(settings, self.demo)}
         key = data.get("id")
         existing = self.devices.get(key, {}) if isinstance(key, str) else {}
         replacing = check_device_mode(data, existing, device["kind"])
@@ -681,30 +680,38 @@ class Panel:
                        or existing.get("address") != device["address"] else self.device_credentials(existing))
             readings = xiaomi_ble.DEMO_VALUES if self.demo else self.ble.verify(device["address"], secrets)
             return {"readings": readings, "demo": self.demo}
-        action_card = self.device_card_type({**device, "driver": plugin.ID}).get("view") == "actions"
+        action_card = self.device_card_type(device).get("view") == "actions"
         if self.demo:
             if action_card:
                 return {**plugin.card_controls(device, demo_state={}), "demo": True}
-            return {"on": self.demo_power.get(key, False) if isinstance(key, str) else False, "demo": True}
+            return self.demo_device_controls(device)
         parser = getattr(plugin, "credentials", None)
-        if not callable(parser):
-            on = plugin.power(device)
-        else:
+        secrets = None
+        if callable(parser):
             changed = any(data.get(field["id"]) for field in plugin.FIELDS if secret_field(field))
             if connection:
                 secrets = connection["secrets"]
-            elif changed or not existing or replacing or existing.get("host") != device.get("host"):
+            elif changed or not existing or replacing or any(
+                existing.get(field) != device.get(field) for field in ("host", "device_id")
+            ):
                 secrets = parser(data)
             else:
                 secrets = self.device_credentials(existing)
                 device = {**existing, **device}
-            validate = getattr(plugin, "validate_device", None)
-            if callable(validate):
-                validate(device, secrets)
-            if action_card:
-                return {**plugin.card_controls(device, secrets), "demo": False}
-            on = plugin.power(device, secrets=secrets)
-        return {"on": on, "demo": False}
+        validate = getattr(plugin, "validate_device", None)
+        if callable(validate):
+            validate(device, secrets)
+        if action_card:
+            return {**plugin.card_controls(device, secrets), "demo": False}
+        controls = getattr(plugin, f"{device['kind']}_controls", None)
+        if callable(controls):
+            state = controls(device, secrets=secrets)
+        else:
+            on = plugin.power(device, secrets=secrets) if callable(parser) else plugin.power(device)
+            state = {"on": on, "controls": {}}
+        if type(state.get("on")) is not bool:
+            raise OSError("El dispositivo no devolvió un estado de encendido válido.")
+        return {**state, "demo": False}
 
     def discover_integrations(self, plugin_id=None):
         if plugin_id is None:
@@ -788,7 +795,8 @@ class Panel:
                 credential_parser = getattr(plugin, "credentials", None)
                 fields = [field["id"] for field in plugin.FIELDS if secret_field(field)]
                 changed = any(data.get(field) for field in fields)
-                new_host = stored is not None and any(stored.get(field) != device.get(field) for field in ("host", "address"))
+                new_host = stored is not None and any(stored.get(field) != device.get(field)
+                                                      for field in ("host", "address", "device_id"))
                 if connection:
                     secrets = None
                 elif credential_parser and (changed or new_host or not (device.get("credential_id") or device.get("token_env"))):
@@ -818,9 +826,10 @@ class Panel:
             if self.demo or not existing:
                 self.devices[key] = device
             self.panel_readings.invalidate(key)
+        summary = self.describe_device(key)
         if not self.demo and device["kind"] in getattr(plugin, "METERING_KINDS", ()):
             self.history_wake.set()
-        return self.describe_device(key)
+        return summary
 
     def update_saved_device(self, key, label=None, *, remove=False):
         if not isinstance(key, str):
@@ -919,32 +928,7 @@ class Panel:
             temporary.unlink(missing_ok=True)
 
     def system_info(self):
-        if self.demo:
-            return {"demo": True, "model": "Raspberry Pi (simulada)", "hostname": "kenoby-demo",
-                    "os": "Raspberry Pi OS (simulado)", "architecture": "aarch64",
-                    "cpu_temperature": 45.2, "uptime_seconds": 7320,
-                    "memory_total": 4294967296, "memory_available": 2684354560,
-                    "disk_total": 32000000000, "disk_free": 21500000000}
-        try:
-            os_name = platform.freedesktop_os_release().get("PRETTY_NAME")
-        except OSError:
-            os_name = None
-        memory = {}
-        for line in optional_text("/proc/meminfo").splitlines():
-            key, _, value = line.partition(":")
-            amount, _, _ = value.strip().partition(" ")
-            if key in ("MemTotal", "MemAvailable") and amount.isdigit():
-                memory[key] = int(amount) * 1024
-        temperature = optional_text("/sys/class/thermal/thermal_zone0/temp")
-        uptime, _, _ = optional_text("/proc/uptime").partition(" ")
-        disk = shutil.disk_usage(self.config_dir)
-        return {"demo": False, "model": optional_text("/proc/device-tree/model") or None,
-                "hostname": socket.gethostname(), "os": os_name or platform.platform(),
-                "architecture": platform.machine(),
-                "cpu_temperature": int(temperature) / 1000 if temperature.lstrip("-").isdigit() else None,
-                "uptime_seconds": int(float(uptime)) if uptime else None,
-                "memory_total": memory.get("MemTotal"), "memory_available": memory.get("MemAvailable"),
-                "disk_total": disk.total, "disk_free": disk.free}
+        return self.system_resources.snapshot(self.config_dir, self.demo)
 
     def network_status(self, details=False):
         types = ("wifi", "ethernet")
@@ -1155,12 +1139,25 @@ class Panel:
                 "devices": rows[:len(devices)], "spaces": spaces, "pendingReadings": pending,
                 "cameras": [self.describe_camera(camera) for camera in cameras]}
 
-    def voice_command(self, audio, mime, *, key=None, scenes=None):
+    def voice_command(self, audio, mime, *, key=None, scenes=None, assistant=None):
         with self.config_lock:
             devices = {key: item["label"] for key, item in self.devices.items()
                        if item["kind"] in ("light", "plug")}
-        sensors = {str(index): sensor["label"] for index, sensor in enumerate(self.sensors)}
-        command = voice.interpret(audio, mime, devices, sensors, key=key, scenes=scenes)
+        readings = self.sensors
+        sensors = {str(index): sensor["label"] for index, sensor in enumerate(readings)}
+        if assistant is None:
+            command = voice.interpret(audio, mime, devices, sensors, key=key, scenes=scenes)
+        else:
+            utterance = self.local_voice.transcribe(audio)
+            local_sensors = {
+                str(index): f'{sensor["label"]} {sensor.get("metric") or ("temperatura" if sensor["unit"] == "°C" else "")}'
+                for index, sensor in enumerate(readings)
+            }
+            command = voice.local_command(utterance, devices, local_sensors, scenes or {})
+            if command is None and key and assistant in ("openai", "claude"):
+                command = voice.interpret_text(utterance, devices, sensors, key=key, provider=assistant)
+            if command is None:
+                command = {"action": "clarify", "question": "Prueba con el nombre de una luz, un enchufe, un sensor, una escena o la hora de una alarma."}
         action, target = command.get("action"), command.get("target")
         if action == "ignore":
             return {"action": "ignore"}
@@ -1176,7 +1173,7 @@ class Panel:
             return {"action": action, "time": command["time"], "repeat": command.get("repeat") is True,
                     "label": label[:60].strip() if isinstance(label, str) else ""}
         if action == "sensor" and isinstance(target, str) and target in sensors:
-            sensor = self.describe_sensor(self.sensors[int(target)])
+            sensor = self.describe_sensor(readings[int(target)])
             value = sensor["value"]
             reading = f'{value:g} {sensor["unit"]}' if value is not None else "sin lectura disponible"
             return {"action": action, "message": f'{sensor["label"]}: {reading}.'}
@@ -1422,11 +1419,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404, {"error": "Sensor no disponible."})
             return self.reply(200, result)
         if path == "/api/voice":
-            try:
-                key, source = voice.stored_key(self.panel.config_dir)
-            except OSError:
-                return self.reply(503, {"error": "No se pudo leer la configuración de voz."})
-            return self.reply(200, {"available": bool(key), "source": source})
+            assistant = parse_qs(urlsplit(self.path).query).get("assistant", [None])[0]
+            return self.voice_status(assistant)
         if path == "/api/network":
             params = parse_qs(urlsplit(self.path).query)
             return self.reply(200, self.panel.network_status(details=params.get("details") == ["1"]))
@@ -1526,11 +1520,26 @@ class Handler(BaseHTTPRequestHandler):
                                             "modeChanged": self.headers.get("X-Upic-Mode") != self.panel.mode})
                 return self.reply(200, {"mode": data["mode"]})
             if path == "/api/voice/key":
+                provider = data.get("provider", "openai")
+                if provider not in ("openai", "claude"):
+                    return self.reply(400, {"error": "Selecciona ChatGPT o Claude."})
                 try:
-                    voice.save_key(self.panel.config_dir, data.get("key"))
+                    voice.save_key(self.panel.config_dir, data.get("key"), provider)
                 except ValueError as error:
                     return self.reply(400, {"error": str(error)})
                 return self.reply(200, {"available": True, "source": "settings"})
+            if path == "/api/voice/prepare":
+                try:
+                    self.panel.local_voice.install()
+                except BlockingIOError as error:
+                    return self.reply(409, {"error": str(error)})
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
+                except (OSError, subprocess.SubprocessError):
+                    return self.reply(502, {"error": "No se pudo preparar Vosk y Piper. Comprueba Internet y el entorno de Python."})
+                return self.voice_status("local")
+            if path == "/api/voice/speech":
+                return self.voice_speech(data.get("text"))
             if path == "/api/power":
                 key = data.get("id")
                 if not isinstance(key, str) or type(data.get("on")) is not bool:
@@ -1538,7 +1547,10 @@ class Handler(BaseHTTPRequestHandler):
                 device = self.panel.devices.get(key)
                 if device is None or self.panel.device_card_type(device).get("view") in ("viewer", "actions", "sensor"):
                     return self.reply(404, {"error": "Dispositivo no disponible"})
-                on = self.panel.power(key, data["on"])
+                try:
+                    on = self.panel.power(key, data["on"])
+                except Exception as error:
+                    return self.reply_device_error(error)
                 if on is None:
                     return self.reply(409, {"error": "Dispositivo sin configurar"})
                 return self.reply(200, {"on": on})
@@ -1605,8 +1617,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/devices/preview":
                 try:
                     return self.reply(200, self.panel.preview_device(data))
-                except ValueError as error:
-                    return self.reply(400, {"error": str(error)})
+                except Exception as error:
+                    return self.reply_device_error(error)
             if path == "/api/connections":
                 try:
                     return self.reply(200, self.panel.save_connection(data))
@@ -1685,23 +1697,61 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(200, result)
 
     def reply_device_controls(self, kind, key, change=None):
-        label = "la bombilla" if kind == "light" else "el enchufe"
         try:
             result = self.panel.device_controls(kind, key, change)
-        except ValueError as error:
-            return self.reply(400, {"error": str(error)})
-        except Exception:
-            return self.reply(502, {"error": f"No se pudo comunicar con {label}. Comprueba su conexión."})
+        except Exception as error:
+            return self.reply_device_error(error)
         if result is None:
             return self.reply(404, {"error": "Dispositivo no disponible."})
         return self.reply(200, result)
 
-    def receive_voice(self):
+    def reply_device_error(self, error):
+        if isinstance(error, PermissionError):
+            return self.reply(403, {"error": str(error)})
+        if isinstance(error, FileNotFoundError):
+            return self.reply(503, {"error": "Revisa las dependencias y las credenciales locales en Ajustes."})
+        if isinstance(error, ValueError):
+            return self.reply(400, {"error": str(error)})
+        return self.reply(502, {"error": "Sin conexión. El dispositivo no respondió.", "offline": True})
+
+    def voice_status(self, assistant):
+        if assistant not in (None, "local", "openai", "claude"):
+            return self.reply(400, {"error": "Asistente de voz desconocido."})
         try:
-            key, _ = voice.stored_key(self.panel.config_dir)
+            key, source = ("", None) if assistant == "local" else voice.stored_key(self.panel.config_dir, assistant or "openai")
         except OSError:
             return self.reply(503, {"error": "No se pudo leer la configuración de voz."})
-        if not key:
+        if assistant is None:
+            return self.reply(200, {"available": bool(key), "source": source})
+        local = self.panel.local_voice.ready()
+        return self.reply(200, {"available": local, "local": local,
+                                "assistantAvailable": bool(key), "source": source})
+
+    def voice_speech(self, text):
+        if not isinstance(text, str) or not 1 <= len(text.strip()) <= 200:
+            return self.reply(400, {"error": "Introduce un texto breve para leer."})
+        if not self.panel.local_voice.ready():
+            return self.reply(503, {"error": "Prepara Vosk y Piper en Ajustes → Voz."})
+        if not self.panel.voice_lock.acquire(blocking=False):
+            return self.reply(409, {"error": "Ya se está procesando la voz."})
+        try:
+            return self.respond(200, self.panel.local_voice.synthesize(text), "audio/wav")
+        except Exception:
+            return self.reply(502, {"error": "Piper no pudo leer la respuesta."})
+        finally:
+            self.panel.voice_lock.release()
+
+    def receive_voice(self):
+        assistant = self.headers.get("X-Upic-Voice-Assistant")
+        if assistant not in (None, "local", "openai", "claude"):
+            return self.reply(400, {"error": "Asistente de voz desconocido."})
+        if assistant is not None and not self.panel.local_voice.ready():
+            return self.reply(503, {"error": "Prepara Vosk y Piper en Ajustes → Voz."})
+        try:
+            key = "" if assistant == "local" else voice.stored_key(self.panel.config_dir, assistant or "openai")[0]
+        except OSError:
+            return self.reply(503, {"error": "No se pudo leer la configuración de voz."})
+        if assistant is None and not key:
             return self.reply(503, {"error": "Guarda la clave de OpenAI en Ajustes → Voz."})
         mime = self.headers.get_content_type()
         try:
@@ -1718,9 +1768,11 @@ class Handler(BaseHTTPRequestHandler):
                 scenes = voice.scene_catalog(self.headers.get("X-Upic-Voice-Scenes"))
             except (ValueError, UnicodeError):
                 return self.reply(400, {"error": "La lista de escenas de voz no es válida."})
-            return self.reply(200, self.panel.voice_command(audio, mime, key=key, scenes=scenes))
+            return self.reply(200, self.panel.voice_command(audio, mime, key=key, scenes=scenes, assistant=assistant))
+        except ValueError:
+            return self.reply(400, {"error": "No se pudo leer la orden de voz."})
         except Exception:
-            return self.reply(502, {"error": "No se pudo consultar la API de OpenAI."})
+            return self.reply(502, {"error": "No se pudo procesar la voz con el motor o asistente seleccionado."})
         finally:
             self.panel.voice_lock.release()
 

@@ -83,6 +83,38 @@ class VoiceTests(unittest.TestCase):
             self.assertEqual(voice.interpret(b"test", "audio/wav", {}, {}), {"action": "ignore"})
             api.assert_not_called()
 
+    def test_local_commands_take_priority_over_an_external_assistant(self):
+        config = {
+            "devices": [{"id": "luz", "label": "Luz del salón", "kind": "light"},
+                        {"id": "mesa", "label": "Luz de la mesa", "kind": "light"}],
+            "sensors": [{"label": "Salón", "unit": "°C", "icon": "home", "demo_value": 22.4}],
+        }
+        panel = Panel(config, Path.cwd(), True)
+        self.addCleanup(panel.pool.shutdown)
+        with (
+            patch.object(panel.local_voice, "transcribe") as recognize,
+            patch.object(voice, "interpret_text", return_value={"action": "volume", "operation": "read"}) as external,
+        ):
+            recognize.return_value = "Enciende la luz del salón."
+            options = {"assistant": "claude", "key": "test-key"}
+            self.assertEqual(panel.voice_command(b"test", "audio/wav", **options),
+                             {"action": "power", "id": "luz", "on": True})
+            recognize.return_value = "Apaga la luz"
+            self.assertEqual(panel.voice_command(b"test", "audio/wav", **options)["action"], "clarify")
+            recognize.return_value = "¿Qué temperatura hay en el salón?"
+            self.assertEqual(panel.voice_command(b"test", "audio/wav", **options),
+                             {"action": "sensor", "message": "Salón: 22.4 °C."})
+            recognize.return_value = "Pon una alarma diaria a las doce de la noche."
+            self.assertEqual(panel.voice_command(b"test", "audio/wav", assistant="local"),
+                             {"action": "alarm", "time": "00:00", "repeat": True, "label": ""})
+            recognize.return_value = "¿A qué volumen está?"
+            self.assertEqual(panel.voice_command(b"test", "audio/wav", assistant="local")["action"], "clarify")
+            external.assert_not_called()
+            self.assertEqual(panel.voice_command(b"test", "audio/wav", **options),
+                             {"action": "volume", "operation": "read"})
+            self.assertEqual(external.call_args.args[0], recognize.return_value)
+            self.assertEqual(external.call_args.kwargs, {"key": "test-key", "provider": "claude"})
+
     def test_voice_scene_requires_an_explicit_unambiguous_name(self):
         scenes = {"scene:a": "Café y Luz", "scene:b": "Lectura"}
         self.assertEqual(voice.scene_command("Por favor, activa la escena Café y Luz.", scenes),

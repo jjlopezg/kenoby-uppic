@@ -3,10 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="dark light">
   <title>kenoby&amp;uppic</title>
   <link rel="stylesheet" href="/panel.css">
   <link rel="stylesheet" href="/multimedia.css">
+  <script src="/appearance.js" defer></script>
   <script src="/panel.js" defer></script>
   <script src="/sensor-history.js" defer></script>
   <script src="/scenes.js" defer></script>
@@ -29,6 +30,10 @@
     <symbol id="icon-power" viewBox="0 0 24 24"><path d="M12 2v10M6.5 5.5a8.5 8.5 0 1 0 11 0"/></symbol>
     <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="icon-device" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12h6"/></symbol>
+    <symbol id="icon-cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></symbol>
+    <symbol id="icon-memory" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="1.5"/><path d="M7 10v3m5-3v3m5-3v3M7 17v2m5-2v2m5-2v2"/></symbol>
+    <symbol id="icon-storage" viewBox="0 0 24 24"><path d="m4 12 3-6h10l3 6v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-5h16M8 15.5h2"/><circle cx="16" cy="15.5" r=".75"/></symbol>
+    <symbol id="icon-temperature" viewBox="0 0 24 24"><path d="M9 14.5V6a3 3 0 1 1 6 0v8.5a5 5 0 1 1-6 0Z M12 9v8"/><circle cx="12" cy="17" r="1"/></symbol>
     <symbol id="icon-log" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8m-8 4h5"/></symbol>
     <symbol id="icon-wifi" viewBox="0 0 24 24"><path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0m-11 4a6 6 0 0 1 8 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/></symbol>
     <symbol id="icon-bluetooth" viewBox="0 0 24 24"><path d="M12 3v18l6-5L6 7m6-4 6 5-12 9"/></symbol>
@@ -246,11 +251,14 @@
         <button type="button" data-section="space-settings" aria-controls="space-settings">
           <span class="settings-icon" data-tint="blue" data-icon="home"></span><span>Espacios y tarjetas</span>
         </button>
+        <button type="button" data-section="appearance-settings" aria-controls="appearance-settings">
+          <span class="settings-icon" data-tint="violet" data-icon="light"></span><span>Apariencia</span>
+        </button>
         <button type="button" data-section="device-settings" aria-controls="device-settings">
           <span class="settings-icon" data-tint="amber" data-icon="plug"></span><span>Dispositivos</span>
         </button>
         <button type="button" data-section="integration-settings" aria-controls="integration-settings">
-          <span class="settings-icon" data-tint="violet" data-icon="settings"></span><span>Integraciones</span>
+          <span class="settings-icon" data-tint="violet" data-icon="settings"></span><span>Conexiones compartidas</span>
         </button>
         <button type="button" data-section="sensor-settings" aria-controls="sensor-settings">
           <span class="settings-icon" data-tint="cyan" data-icon="drop"></span><span>Sensores</span>
@@ -265,6 +273,43 @@
           <span class="settings-icon" data-tint="violet" data-icon="star"></span><span>Escenas</span>
         </button>
       </nav>
+      <section id="appearance-settings" class="settings-section" aria-label="Apariencia" hidden>
+        <form id="appearance-form">
+          <fieldset id="appearance-themes">
+            <legend>Tema</legend>
+            <label><input type="radio" name="theme" value="dark" checked> Oscuro</label>
+            <label><input type="radio" name="theme" value="light"> Claro</label>
+            <label><input type="radio" name="theme" value="custom"> Personalizado</label>
+          </fieldset>
+          <div id="appearance-custom" hidden>
+            <div class="field-row">
+              <button id="appearance-pick" class="quiet" type="button">Elegir fondo</button>
+              <button id="appearance-remove" class="quiet" type="button">Quitar fondo</button>
+              <input id="appearance-file" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+            </div>
+            <label for="appearance-transparency">Transparencia de las tarjetas</label>
+            <div class="field-row">
+              <input id="appearance-transparency" type="range" min="0" max="65" value="25">
+              <output id="appearance-transparency-value" for="appearance-transparency">25 %</output>
+            </div>
+          </div>
+          <h2 id="appearance-preview-label">Vista previa</h2>
+          <div class="appearance-preview" id="appearance-preview" aria-labelledby="appearance-preview-label">
+            <div class="card" data-on="true">
+              <svg class="icon device-icon" aria-hidden="true"><use href="#icon-light"/></svg>
+              <span class="card-title">Luz del salón</span>
+            </div>
+            <div class="card">
+              <svg class="icon device-icon" aria-hidden="true"><use href="#icon-plug"/></svg>
+              <span class="card-title">Enchufe</span>
+            </div>
+          </div>
+          <div class="field-row">
+            <button type="submit" id="appearance-save">Guardar apariencia</button>
+            <output id="appearance-message" aria-live="polite"></output>
+          </div>
+        </form>
+      </section>
       <section id="space-settings" class="settings-section" hidden>
         <label for="space-select">Espacio</label>
         <select id="space-select"></select>
@@ -287,35 +332,49 @@
       </section>
       <section id="voice-settings" class="settings-section" aria-label="Hablar con Upic" hidden>
         <fieldset class="voice-group">
+          <legend>Motor local</legend>
+          <p>Vosk reconoce el castellano, Upic interpreta la orden y Piper lee la respuesta.</p>
+          <div class="field-row">
+            <button type="button" class="quiet" id="voice-prepare">Preparar voz local</button>
+            <output id="voice-engine-status" aria-live="polite"></output>
+          </div>
+        </fieldset>
+        <fieldset class="voice-group">
           <legend>Micrófono y activación</legend>
           <form id="voice-word-form" class="voice-form">
             <label for="voice-device">Micrófono</label>
             <select id="voice-device"></select>
-            <label for="voice-word">Palabra de activación</label>
+            <label for="voice-word">Frase de activación</label>
             <input id="voice-word" type="text" required maxlength="24" autocomplete="off" spellcheck="false"
               enterkeyhint="done" aria-describedby="voice-word-help">
-            <small id="voice-word-help">Al iniciar la calibración, permite el micrófono en el navegador y repite la palabra tres veces.</small>
+            <small id="voice-word-help">Al iniciar la calibración, permite el micrófono y repite la frase tres veces.</small>
             <div class="field-row">
               <button id="voice-start-training" type="submit">Activar micrófono y calibrar</button>
               <button id="voice-cancel-training" type="button" class="quiet" hidden>Cancelar</button>
-              <button id="voice-test" type="button" class="quiet">Probar palabra</button>
+              <button id="voice-test" type="button" class="quiet">Probar frase</button>
               <button id="voice-forget" type="button" class="quiet">Borrar patrón</button>
             </div>
-          </form>
-          <output id="voice-message" aria-live="polite"></output>
-        </fieldset>
-        <fieldset class="voice-group">
-          <legend>Órdenes de voz</legend>
-          <form id="voice-key-form" class="voice-form">
-            <label for="voice-key">Clave de la API de OpenAI</label>
-            <input id="voice-key" type="password" maxlength="512" autocomplete="new-password" required>
-            <div class="field-row"><button id="voice-key-save" type="submit">Guardar clave</button></div>
-            <output id="voice-key-status" aria-live="polite"></output>
           </form>
           <label class="option"><input id="voice-enabled" type="checkbox" aria-describedby="voice-orders-help">
             <span id="voice-enabled-label">Activar órdenes de voz</span></label>
           <small id="voice-orders-help"></small>
-          <p>Cuando detecta la palabra de activación, el panel envía el audio posterior a OpenAI, incluso si la activación fue accidental.</p>
+          <output id="voice-message" aria-live="polite"></output>
+        </fieldset>
+        <fieldset class="voice-group">
+          <legend>Asistentes externos</legend>
+          <label for="voice-assistant">Asistente para órdenes que Upic no reconozca</label>
+          <select id="voice-assistant">
+            <option value="local">Ninguno</option>
+            <option value="openai">ChatGPT</option>
+            <option value="claude">Claude</option>
+          </select>
+          <small id="voice-assistant-help" hidden>Si Upic no reconoce una orden, el asistente elegido recibe la transcripción y los nombres de los equipos y sensores.</small>
+          <form id="voice-key-form" class="voice-form" hidden>
+            <label id="voice-key-label" for="voice-key">Clave de la API de OpenAI</label>
+            <input id="voice-key" type="password" maxlength="512" autocomplete="new-password" required>
+            <div class="field-row"><button id="voice-key-save" type="submit">Guardar clave</button></div>
+            <output id="voice-key-status" aria-live="polite"></output>
+          </form>
         </fieldset>
       </section>
       <section class="settings-section" id="shortcut-settings" hidden>
@@ -383,8 +442,8 @@
           <h2 tabindex="-1" id="device-find-title">Añadir dispositivo</h2>
           <div id="device-type-picker" class="device-type-picker" role="group" aria-label="Tipo de dispositivo"></div>
           <form id="manual-device-form" class="device-add-option" aria-labelledby="device-manual-heading" hidden>
-            <h3 id="device-manual-heading">Método de conexión</h3>
-            <label for="manual-device-plugin">Integración</label>
+            <h3 id="device-manual-heading">Configurar manualmente</h3>
+            <label for="manual-device-plugin">Método de conexión</label>
             <select id="manual-device-plugin" required>
               <option value="">Selecciona cómo conectar el equipo</option>
             </select>
@@ -402,7 +461,7 @@
         <div id="device-connect" hidden></div>
         <output id="device-message" aria-live="polite"></output>
       </section>
-      <section class="settings-section" id="integration-settings" aria-label="Integraciones" hidden>
+      <section class="settings-section" id="integration-settings" aria-label="Conexiones compartidas" hidden>
         <p>Guarda aquí las conexiones que puedes reutilizar en varios equipos. Para añadir un equipo, abre Dispositivos.</p>
         <section class="device-add-option" aria-labelledby="go2rtc-install-title">
           <h2 id="go2rtc-install-title">Servidor de cámaras go2rtc</h2>
@@ -442,6 +501,11 @@
             <option value="lab">Medición</option>
             <option value="device">Dispositivo</option>
           </select>
+          <fieldset id="header-sensor-card" class="sensor-card-placement" hidden>
+            <legend>Mostrar tarjeta en</legend>
+            <p>La tarjeta agrupa todas las lecturas del sensor.</p>
+            <div id="header-sensor-card-spaces"></div>
+          </fieldset>
           <button type="submit" id="save-header-sensor">Guardar lectura</button>
         </form>
         <output id="header-sensor-message" aria-live="polite"></output>
@@ -471,9 +535,44 @@
         </form>
       </section>
       <section class="settings-section" id="system-settings" aria-label="Información de la Pi" hidden>
-        <dl id="system-info"></dl>
-        <div class="field-row"><button type="button" id="refresh-system">Actualizar información</button></div>
+        <div class="resource-heading">
+          <div>
+            <h2>Monitor de recursos</h2>
+            <p id="resource-model" hidden></p>
+          </div>
+          <button type="button" class="quiet" id="refresh-system">Actualizar</button>
+        </div>
+        <div class="resource-grid" aria-label="Uso de recursos">
+          <article class="resource-card" data-resource="cpu">
+            <h3><span data-icon="cpu"></span>CPU</h3>
+            <strong>—</strong>
+            <meter min="0" max="100" aria-label="Uso de CPU en porcentaje" hidden></meter>
+            <small></small>
+          </article>
+          <article class="resource-card" data-resource="ram">
+            <h3><span data-icon="memory"></span>Memoria RAM</h3>
+            <strong>—</strong>
+            <meter min="0" max="100" aria-label="RAM usada en porcentaje" hidden></meter>
+            <small></small>
+          </article>
+          <article class="resource-card" data-resource="storage">
+            <h3><span data-icon="storage"></span>Almacenamiento</h3>
+            <strong>—</strong>
+            <meter min="0" max="100" aria-label="Almacenamiento usado en porcentaje" hidden></meter>
+            <small></small>
+          </article>
+          <article class="resource-card" data-resource="temperature">
+            <h3><span data-icon="temperature"></span>Temperatura</h3>
+            <strong>—</strong>
+            <meter min="0" max="100" aria-label="Temperatura en escala de 0 a 100 grados Celsius" hidden></meter>
+            <small></small>
+          </article>
+        </div>
         <output id="system-message" aria-live="polite"></output>
+        <h2 class="resource-detail-title">Componentes</h2>
+        <dl id="system-components" class="resource-details"></dl>
+        <h2 class="resource-detail-title">Sistema</h2>
+        <dl id="system-info"></dl>
       </section>
       <section class="settings-section" id="diagnostic-settings" aria-label="Registro del panel" hidden>
         <small class="integration-hint">Eventos de esta sesión. El registro se reinicia al cerrar el servidor.</small>
@@ -537,11 +636,11 @@
       <section id="device-energy" hidden aria-labelledby="energy-title">
         <h2 id="energy-title">Consumo eléctrico</h2>
         <dl id="energy-readings"></dl>
-        <button id="refresh-energy" class="quiet" type="button">Actualizar lecturas</button>
         <div id="energy-history-slot"></div>
       </section>
       <p id="device-energy-empty" hidden></p>
       <output id="device-status" aria-live="polite"></output>
+      <button id="refresh-energy" class="quiet" type="button">Actualizar lecturas</button>
     </div>
   </dialog>
   <dialog id="action-card" aria-labelledby="action-card-title">

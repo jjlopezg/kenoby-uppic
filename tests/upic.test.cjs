@@ -3,26 +3,143 @@ const { test } = require("node:test");
 const { once } = require("node:events");
 const { tmpdir } = require("node:os");
 const { mkdtemp, writeFile, rm, rmdir } = require("node:fs/promises");
+const { setTimeout: delay } = require("node:timers/promises");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const { chromium } = require("playwright");
 const Upic = require("../upic.js");
 
-test("Busca y añade un Shelly y muestra su gráfica de consumo", { timeout: 20000 }, async t => {
+test("El monitor de recursos muestra las cuatro tarjetas, componentes y lecturas actualizadas", { timeout: 20000 }, async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), "upic-system-monitor-"));
+  const server = spawn(process.env.PYTHON || "python",
+    ["-B", "panel.py", "--demo", "--config", path.join(directory, "config.json"), "--port", "0"],
+    { cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    const closed = once(server, "close");
+    if (server.kill()) await closed;
+    await rmdir(directory);
+  });
+  const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
+  const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+  page.setDefaultTimeout(7500);
+  let readings = 0;
+  await page.route("**/api/system", async route => {
+    const response = await route.fetch();
+    const info = await response.json();
+    if (++readings > 1) {
+      info.cpu_usage = 12;
+      info.cpu_temperature = null;
+    }
+    await route.fulfill({ response, json: info });
+  });
+  await page.goto(base);
+  await page.tap("#home-menu");
+  await page.tap("#open-settings");
+  await page.getByRole("button", { name: "Información de la Pi" }).tap();
+  const cards = page.locator(".resource-card");
+  await cards.getByText("46 °C", { exact: true }).waitFor();
+  assert.deepEqual(await cards.locator("strong").allTextContents(), ["8 %", "920 MiB / 4 GiB", "5,2 GB / 32 GB", "46 °C"]);
+  await page.locator("#system-components").getByText("ARM Cortex-A72", { exact: true }).waitFor();
+  await page.locator("#system-components").getByText("Micrófono USB", { exact: true }).waitFor();
+  await cards.getByText("12 %", { exact: true }).waitFor();
+  const temperature = cards.filter({ hasText: "Temperatura" });
+  assert.equal(await temperature.locator("meter").isVisible(), false);
+  await temperature.getByText("No disponible", { exact: true }).waitFor();
+});
+
+test("Previsualiza y conserva los temas y el fondo de Apariencia", { timeout: 20000 }, async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), "upic-appearance-"));
+  const server = spawn(process.env.PYTHON || "python",
+    ["-B", "panel.py", "--demo", "--config", path.join(directory, "config.json"), "--port", "0"],
+    { cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    const closed = once(server, "close");
+    if (server.kill()) await closed;
+    await rmdir(directory);
+  });
+  const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
+  const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+  page.setDefaultTimeout(5000);
+  const openAppearance = async () => {
+    await page.tap("#home-menu");
+    await page.tap("#open-settings");
+    await page.getByRole("button", { name: "Apariencia", exact: true }).tap();
+  };
+  const root = page.locator("html");
+  const preview = page.locator("#appearance-preview");
+  const save = page.getByRole("button", { name: "Guardar apariencia" });
+  await page.goto(base);
+  await openAppearance();
+  await page.getByRole("radio", { name: "Claro" }).check();
+  assert.equal(await preview.getAttribute("data-theme"), "light");
+  assert.equal(await root.getAttribute("data-theme"), "dark");
+  await save.tap();
+  assert.equal(await root.getAttribute("data-theme"), "light");
+  await page.getByRole("radio", { name: "Oscuro" }).check();
+  await page.getByRole("button", { name: "Cerrar Ajustes" }).tap();
+  assert.equal(await root.getAttribute("data-theme"), "light");
+  await openAppearance();
+  await page.getByRole("radio", { name: "Personalizado" }).check();
+  const image = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.getContext("2d").fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  await page.locator("#appearance-file").setInputFiles({
+    name: "fondo.png", mimeType: "image/png", buffer: Buffer.from(image, "base64"),
+  });
+  await page.locator("#appearance-preview[data-wallpaper]").waitFor();
+  await page.getByRole("slider", { name: "Transparencia de las tarjetas" }).fill("45");
+  assert.equal(await preview.evaluate(el => el.style.getPropertyValue("--card-transparency")), "45%");
+  assert.equal(await root.getAttribute("data-wallpaper"), null);
+  await save.tap();
+  await page.reload();
+  await page.locator('html[data-theme="custom"][data-wallpaper]').waitFor();
+  assert.equal(await root.evaluate(el => el.style.getPropertyValue("--card-transparency")), "45%");
+  await openAppearance();
+  await page.getByRole("button", { name: "Quitar fondo" }).tap();
+  assert.equal(await preview.getAttribute("data-wallpaper"), null);
+  assert.notEqual(await root.getAttribute("data-wallpaper"), null);
+  await save.tap();
+  assert.equal(await root.getAttribute("data-wallpaper"), null);
+});
+
+test("Busca y añade un Shelly, distingue la desconexión y muestra las funciones de Tuya", { timeout: 20000 }, async t => {
   const directory = await mkdtemp(path.join(tmpdir(), "upic-shelly-browser-"));
   const config = path.join(directory, "config.json");
+  const state = path.join(directory, "device-state.txt");
   await writeFile(config, '{"devices":[],"sensors":[]}');
+  await writeFile(state, "metered");
   const fixture = `
-from integrations import shelly
+import sys
+from pathlib import Path
+from integrations import shelly, tuya
 from panel import main
 
+state_file = Path(sys.argv[sys.argv.index('--config') + 1]).with_name('device-state.txt')
 shelly.discover = lambda demo: [{'host': '192.168.10.50', 'channel': 1, 'label': 'Shelly de prueba', 'model': 'Shelly Gen3'}]
 def rpc(host, method, params=None, secrets=None):
     if method == 'Shelly.GetDeviceInfo':
         return {'model': 'Shelly Gen3', 'gen': 3}
     assert host == '192.168.10.50' and params['id'] == 1
+    state = state_file.read_text()
+    if state == 'plain':
+        return {'output': False}
+    if state == 'offline':
+        raise TimeoutError()
     return {'output': True, 'apower': 42.5, 'aenergy': {'total': 1360}}
 shelly.rpc = rpc
+tuya.discover = lambda demo: [{'host': '192.168.10.70', 'device_id': 'energeeks-test', 'version': '3.4', 'label': 'Energeeks de prueba'}]
+class Plug:
+    def status(self):
+        return {'dps': {'1': True, '19': 425, '20': 2301}}
+tuya.client = lambda config, secrets: Plug()
 main()
 `;
   const server = spawn(process.env.PYTHON || "python", ["-B", "-c", fixture, "--config", config, "--port", "0"],
@@ -32,7 +149,7 @@ main()
     await browser?.close();
     const closed = once(server, "close");
     if (server.kill()) await closed;
-    for (const name of ["config.json", ".sensor-history.sqlite3", ".sensor-history.sqlite3-journal"]) {
+    for (const name of ["config.json", "device-state.txt", ".sensor-history.sqlite3", ".sensor-history.sqlite3-journal"]) {
       await rm(path.join(directory, name), { force: true });
     }
     await rmdir(directory);
@@ -40,28 +157,41 @@ main()
   const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
   browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
   const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+  page.setDefaultTimeout(5000);
   await page.goto(base);
   await page.tap("#home-menu");
   await page.tap("#open-settings");
   await page.tap('[data-section="device-settings"]');
   await page.tap("#add-device");
   await page.tap('[data-device-kind="plug"]');
-  await page.selectOption("#manual-device-plugin", "shelly");
+  await page.getByLabel("Método de conexión", { exact: true }).selectOption("shelly");
   await page.tap('#manual-device-form button[type="submit"]');
   await page.getByRole("button", { name: "Buscar IP en la red" }).tap();
   await page.getByRole("button", { name: "Usar IP 192.168.10.50" }).tap();
   assert.equal(await page.inputValue("#connect-channel"), "1");
+  const save = page.getByRole("button", { name: "Guardar dispositivo" });
+  assert.equal(await save.isDisabled(), true);
   await page.getByRole("button", { name: "Probar conexión" }).tap();
-  await page.getByRole("button", { name: "Guardar dispositivo" }).tap();
+  await page.locator(".device-preview").getByText("Encendido y apagado", { exact: true }).waitFor();
+  await page.locator(".device-preview").getByText("Consumo acumulado", { exact: true }).waitFor();
+  await page.fill("#connect-label", "Shelly de prueba editado");
+  assert.equal(await page.locator(".device-preview").isVisible(), false);
+  assert.equal(await save.isDisabled(), true);
+  await page.fill("#connect-label", "Shelly de prueba");
+  await page.getByRole("button", { name: "Probar conexión" }).tap();
+  await save.tap();
   await page.getByRole("button", { name: "Editar Shelly de prueba" }).waitFor();
   await page.locator("#settings").getByRole("button", { name: "Cerrar Ajustes", exact: true }).tap();
   const card = page.getByRole("button", { name: "Controles de Shelly de prueba" });
   const deviceId = await card.getAttribute("data-id");
-  await page.waitForFunction(async id => {
-    const query = new URLSearchParams({ id, metric: "total", period: "day" });
-    const response = await fetch("/api/energy/history?" + query);
-    return (await response.json()).points?.length > 0;
-  }, deviceId);
+  const query = new URLSearchParams({ id: deviceId, metric: "total", period: "day" });
+  let samples = [];
+  for (let attempt = 0; attempt < 20 && !samples.length; attempt++) {
+    const response = await page.request.get(base + "/api/energy/history?" + query);
+    samples = (await response.json()).points ?? [];
+    if (!samples.length) await delay(200);
+  }
+  assert.ok(samples.length, "El historial comienza al guardar el dispositivo");
   await card.tap();
   await page.getByText("42,5 W", { exact: true }).waitFor();
   await page.locator("#history-chart").waitFor();
@@ -69,13 +199,45 @@ main()
   await page.getByRole("button", { name: "7 días" }).tap();
   assert.equal((await (await week).json()).unit, "kWh");
   await page.locator("#history-chart").waitFor();
+  await writeFile(state, "plain");
+  await page.getByRole("button", { name: "Actualizar lecturas" }).tap();
+  await page.getByText("Conectado. Sin mediciones de consumo disponibles.").waitFor();
+  assert.equal(await page.locator("#plug-power").isEnabled(), true);
+  await writeFile(state, "offline");
+  await page.getByRole("button", { name: "Actualizar lecturas" }).tap();
+  await page.getByText("Sin conexión. El dispositivo no respondió.").waitFor();
+  assert.equal(await page.locator("#device-energy-empty").isVisible(), false);
+  assert.equal(await page.locator("#plug-power").isDisabled(), true);
+  await writeFile(state, "metered");
+  await page.getByRole("button", { name: "Reintentar conexión" }).tap();
+  await page.getByText("42,5 W", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Cerrar ficha" }).tap();
+  await page.tap("#home-menu");
+  await page.tap("#open-settings");
+  await page.tap('[data-section="device-settings"]');
+  await page.tap("#add-device");
+  await page.tap('[data-device-kind="plug"]');
+  await page.getByLabel("Método de conexión", { exact: true }).selectOption("tuya");
+  await page.tap('#manual-device-form button[type="submit"]');
+  await page.getByRole("button", { name: "Buscar IP en la red" }).tap();
+  await page.getByRole("button", { name: "Usar IP 192.168.10.70" }).tap();
+  assert.equal(await page.inputValue("#connect-device_id"), "energeeks-test");
+  assert.equal(await page.inputValue("#connect-version"), "3.4");
+  await page.fill("#connect-local_key", "test-local-key!!");
+  await page.getByRole("button", { name: "Probar conexión" }).tap();
+  await page.locator(".device-preview").getByText("Potencia actual", { exact: true }).waitFor();
+  await page.locator(".device-preview").getByText("Tensión", { exact: true }).waitFor();
+  assert.equal(await page.locator(".device-preview").getByText("Consumo acumulado", { exact: true }).count(), 0);
 });
 
-test("La cabecera muestra solo las lecturas que se guardan en Ajustes", { timeout: 20000 }, async t => {
+test("La cabecera guarda sus lecturas por separado de las tarjetas de los espacios", { timeout: 25000 }, async t => {
   const directory = await mkdtemp(path.join(tmpdir(), "upic-header-sensors-"));
   const config = path.join(directory, "config.json");
   await writeFile(path.join(directory, "readings.json"), '{"temperature":15.5,"humidity":42}');
-  await writeFile(config, JSON.stringify({ devices: [], sensors: [
+  await writeFile(config, JSON.stringify({ devices: [], spaces: [
+    { id: "casa", label: "Casa", cards: ["sensor-ble"] },
+    { id: "taller", label: "Taller", cards: ["sensor-ble"] },
+  ], sensors: [
     { id: "exterior", label: "Exterior", unit: "°C", icon: "cloud", demo_value: 10 },
     { id: "temperature", label: "Salón · Temperatura", unit: "°C", icon: "home",
       driver: "json", file: "readings.json", key: "temperature" },
@@ -97,6 +259,15 @@ test("La cabecera muestra solo las lecturas que se guardan en Ajustes", { timeou
   const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
   browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
   const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+  await page.route("**/api/panel", async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.devices.push({ id: "sensor-ble", label: "Sensor del taller", kind: "sensor",
+      cardType: { icon: "bluetooth", view: "sensor" } });
+    json.sensors.push({ id: "sensor-ble:temperature", label: "Sensor del taller · Temperatura",
+      device_id: "sensor-ble", unit: "°C", value: 21, icon: "home" });
+    await route.fulfill({ response, json });
+  });
   const openSensors = async () => {
     await page.tap("#home-menu");
     await page.tap("#open-settings");
@@ -110,8 +281,9 @@ test("La cabecera muestra solo las lecturas que se guardan en Ajustes", { timeou
   await page.tap("#add-header-sensor");
   await page.locator('#header-sensor-source option[value="temperature"]').waitFor({ state: "attached" });
   assert.deepEqual(await page.locator("#header-sensor-source option").evaluateAll(options =>
-    options.map(option => option.value)), ["", "temperature", "humidity"]);
+    options.map(option => option.value)), ["", "temperature", "humidity", "sensor-ble:temperature"]);
   await page.selectOption("#header-sensor-source", "temperature");
+  assert.equal(await page.locator("#header-sensor-card").isVisible(), false);
   await page.tap("#save-header-sensor");
   await page.reload();
   await page.locator("#sensors button").getByText("15,5 °C").waitFor();
@@ -125,6 +297,21 @@ test("La cabecera muestra solo las lecturas que se guardan en Ajustes", { timeou
   await page.reload();
   await openSensors();
   assert.equal(await page.locator("#sensors button").count(), 0);
+  await page.tap("#add-header-sensor");
+  await page.selectOption("#header-sensor-source", "sensor-ble:temperature");
+  const placement = page.getByRole("group", { name: "Mostrar tarjeta en" });
+  const house = placement.getByRole("checkbox", { name: "Casa" });
+  const workshop = placement.getByRole("checkbox", { name: "Taller" });
+  assert.equal(await house.isChecked(), true);
+  assert.equal(await workshop.isChecked(), true);
+  await house.uncheck();
+  await page.tap("#save-header-sensor");
+  await page.reload();
+  await page.locator("#sensors button").getByText("21 °C").waitFor();
+  const sensorCard = page.getByRole("button", { name: "Controles de Sensor del taller" });
+  assert.equal(await sensorCard.count(), 0);
+  await page.getByRole("button", { name: "Taller", exact: true }).tap();
+  await sensorCard.waitFor();
 });
 
 test("Instala go2rtc simulado en modo Real y guarda la cámara", { timeout: 20000 }, async t => {
@@ -151,7 +338,8 @@ test("Instala go2rtc simulado en modo Real y guarda la cámara", { timeout: 2000
   assert.equal(await page.locator("html").getAttribute("data-panel-mode"), "real");
   await page.tap("#home-menu");
   await page.tap("#open-settings");
-  await page.tap('[data-section="integration-settings"]');
+  await page.getByRole("button", { name: "Conexiones compartidas", exact: true }).tap();
+  await page.getByRole("heading", { name: "Conexiones compartidas", exact: true }).waitFor();
   await page.tap("#go2rtc-install");
   await page.getByText("Instalación simulada.", { exact: false }).waitFor();
   await page.tap("#go2rtc-add-camera");
@@ -256,19 +444,25 @@ test("Upic en Chrome con micrófono simulado y AudioWorklet real", { timeout: 50
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
   const errors = [], sent = [];
+  const spoken = [];
+  const speech = Buffer.from(await Upic.wav(signal("quiet", 4)).arrayBuffer());
   let available = false;
   page.on("pageerror", e => errors.push(e.message));
   page.setDefaultTimeout(5000);
   await page.route("**/*", route => {
     const req = route.request(), url = new URL(req.url());
     if (url.origin !== base) return route.abort();
-    if (url.pathname === "/api/voice") return route.fulfill({ json: { available } });
-    if (url.pathname === "/api/voice/key" && req.method() === "POST") {
+    if (url.pathname === "/api/voice") return route.fulfill({ json: { available, assistantAvailable: false } });
+    if (url.pathname === "/api/voice/prepare" && req.method() === "POST") {
       available = true;
-      return route.fulfill({ json: { available, source: "settings" } });
+      return route.fulfill({ json: { available, local: true } });
+    }
+    if (url.pathname === "/api/voice/speech") {
+      spoken.push(req.postDataJSON().text);
+      return route.fulfill({ contentType: "audio/wav", body: speech });
     }
     if (req.method() === "POST") {
-      sent.push({ path: url.pathname, data: req.postDataBuffer() });
+      sent.push({ path: url.pathname, data: req.postDataBuffer(), assistant: req.headers()["x-upic-voice-assistant"] });
       return route.fulfill({ json: { action: "volume", operation: "set", level: 37 } });
     }
     return route.continue();
@@ -306,7 +500,6 @@ test("Upic en Chrome con micrófono simulado y AudioWorklet real", { timeout: 50
       };
       return input;
     };
-    window.speechSynthesis.speak = utterance => utterance.onend();
     HTMLMediaElement.prototype.play = async function () {};
     HTMLMediaElement.prototype.load = function () {};
   });
@@ -342,8 +535,9 @@ test("Upic en Chrome con micrófono simulado y AudioWorklet real", { timeout: 50
   await page.tap("#voice-test");
   assert.equal(await page.locator("#voice-enabled").isDisabled(), true);
   assert.equal(await page.isChecked("#voice-enabled"), false);
-  await page.fill("#voice-key", "clave-ficticia-de-prueba");
-  await page.tap("#voice-key-save");
+  assert.equal(await page.locator("#voice-key-form").isVisible(), false);
+  await page.tap("#voice-prepare");
+  await page.getByText("Vosk y Piper listos.").waitFor();
   await page.check("#voice-enabled");
   await waitMessage("Esperando «Taller»");
   await say("other");
@@ -352,14 +546,20 @@ test("Upic en Chrome con micrófono simulado y AudioWorklet real", { timeout: 50
   await say("wake");
   await waitMessage("Te escucho");
   assert.equal(sent.length, 0);
+  const spoke = page.waitForResponse(response => response.url().endsWith("/api/voice/speech"));
   await say("other");
   await page.waitForFunction(() => document.getElementById("media-audio").volume === 0.37);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].path, "/api/voice/command");
+  assert.equal(sent[0].assistant, "local");
   assert.equal(sent[0].data.toString("ascii", 0, 4), "RIFF");
+  await spoke;
+  assert.match(spoken[0], /37/);
   await page.tap("#voice-forget");
   assert.ok(await page.isDisabled("#voice-enabled"));
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("kenoby-uppic-voice-v2")).templates), []);
+  await page.selectOption("#voice-assistant", "claude");
+  await page.getByLabel("Clave de la API de Claude").waitFor();
 
   await t.test("Calendario local y confirmación de borrado", async () => {
     const action = operation => page.evaluate(operation => voiceCalendar({

@@ -6,5 +6,6 @@
 /.sensor-history.sqlite3*
 /.vs/
 /.venv/
+/.voice-models/
 /config.json
 __pycache__/

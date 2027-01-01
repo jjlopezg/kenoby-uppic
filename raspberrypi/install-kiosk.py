@@ -15,6 +15,7 @@ PANEL_PACKAGES = (
     (MIIO_PACKAGE, "from miio.miot_device import MiotDevice"),
     ("requests", "from requests.auth import HTTPDigestAuth"),
     ("zeroconf", "from zeroconf import Zeroconf, ServiceBrowser"),
+    ("tinytuya==1.22.1", "from tinytuya import OutletDevice; from tinytuya.scanner import devices"),
 )
 
 

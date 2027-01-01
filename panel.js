@@ -139,7 +139,9 @@ async function request(path, data) {
     body: JSON.stringify(data),
   });
   const result = await res.json();
-  if (!res.ok) throw new Error(result.error || "No se pudo completar la operación.");
+  if (!res.ok) throw Object.assign(new Error(result.error || "No se pudo completar la operación."), {
+    offline: result.offline === true,
+  });
   return result;
 }
 
@@ -170,6 +172,25 @@ function persist() {
 }
 
 function activeSpace() { return spaces?.find(space => space.id === current); }
+
+function cardPlacementInputs(container, id) {
+  return new Map((spaces ?? []).map(space => {
+    const choice = node("label", "option");
+    const checkbox = node("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = space.cards.includes(id);
+    choice.append(checkbox, document.createTextNode(space.label));
+    container.append(choice);
+    return [space, checkbox];
+  }));
+}
+
+function applyCardPlacement(id, placement) {
+  for (const [space, checkbox] of placement) {
+    if (checkbox.checked && !space.cards.includes(id)) space.cards.push(id);
+    else if (!checkbox.checked) space.cards = space.cards.filter(card => card !== id);
+  }
+}
 
 function selectSpace(id) {
   current = id;
@@ -259,6 +280,15 @@ function renderSensorSettings() {
   renderSensorList();
 }
 
+let headerCardPlacement = new Map();
+function renderHeaderCardPlacement(source) {
+  const id = sensorSources.get(source)?.device_id;
+  const choices = $("header-sensor-card-spaces");
+  choices.replaceChildren();
+  headerCardPlacement = catalog.get(id)?.cardType?.view === "sensor" ? cardPlacementInputs(choices, id) : new Map();
+  $("header-sensor-card").hidden = !headerCardPlacement.size;
+}
+
 function openSensorEditor(entry) {
   editingHeaderSensor = entry?.id ?? "";
   $("header-sensor-overview").hidden = true;
@@ -275,6 +305,7 @@ function openSensorEditor(entry) {
   $("header-sensor-name").value = entry?.label ?? "";
   $("header-sensor-name").placeholder = sensorSources.get(source.value)?.label ?? "";
   $("header-sensor-icon").value = entry?.icon ?? "";
+  renderHeaderCardPlacement(source.value);
   $("save-header-sensor").disabled = !sensorSources.size;
   $("header-sensor-message").textContent = sensorSources.size ? "" : "No hay sensores disponibles.";
   source.focus();
@@ -283,6 +314,7 @@ function openSensorEditor(entry) {
 $("add-header-sensor").addEventListener("click", () => openSensorEditor());
 $("header-sensor-source").addEventListener("change", event => {
   $("header-sensor-name").placeholder = sensorSources.get(event.target.value)?.label ?? "";
+  renderHeaderCardPlacement(event.target.value);
 });
 $("sensor-form").addEventListener("submit", event => {
   event.preventDefault();
@@ -294,8 +326,11 @@ $("sensor-form").addEventListener("submit", event => {
     icon: $("header-sensor-icon").value,
   };
   headerSensors = id ? headerSensors.map(item => item.id === id ? entry : item) : [...headerSensors, entry];
+  applyCardPlacement(sensorSources.get(source).device_id, headerCardPlacement);
   persist();
   renderSensors();
+  if (activeSpace()) renderSettings();
+  renderCards();
   renderSensorSettings();
   $("add-header-sensor").focus();
   $("header-sensor-message").textContent = "Lectura guardada.";
@@ -391,6 +426,13 @@ const energyMetrics = {
   frequency: ["Frecuencia", "Hz"],
 };
 
+const deviceControlLabels = {
+  brightness: "Brillo", temperature: "Temperatura de color", color: "Color", effect: "Efecto",
+  mode: "Modo", preset: "Ajuste predefinido", white: "Usar luz blanca", flash: "Parpadeo breve",
+  auto_off: "Apagado automático", auto_off_minutes: "Apagar tras (minutos)", led: "Indicador LED",
+  child_lock: "Bloquear botón físico", power_restore: "Al volver la corriente",
+};
+
 function restoreCardFocus(id) {
   [...$("cards").querySelectorAll(".device-card-open")].find(button => button.dataset.id === id)?.focus();
 }
@@ -406,10 +448,6 @@ function showDeviceControls(card) {
   const endpoint = light ? "/api/light" : "/api/plug";
   const noun = light ? "luz" : "enchufe";
   const path = endpoint + "?id=" + encodeURIComponent(card.id);
-  const labels = light ? { brightness: "Brillo", temperature: "Temperatura de color", color: "Color", effect: "Efecto",
-    mode: "Modo", preset: "Ajuste predefinido", white: "Usar luz blanca", flash: "Parpadeo breve" } :
-    { auto_off: "Apagado automático", auto_off_minutes: "Apagar tras (minutos)", led: "Indicador LED",
-      child_lock: "Bloquear botón físico", power_restore: "Al volver la corriente" };
   let state;
   let busy = false;
   let meterShown = false;
@@ -420,6 +458,7 @@ function showDeviceControls(card) {
   energy.hidden = true;
   emptyEnergy.hidden = true;
   refreshEnergy.onclick = () => update();
+  refreshEnergy.textContent = "Actualizar lecturas";
   output.textContent = "";
   dialog.showModal();
   let open = true;
@@ -439,13 +478,15 @@ function showDeviceControls(card) {
     try {
       const current = await request(path);
       if (open && version === updateVersion) {
-        state.metrics = current.metrics;
-        paintEnergy();
+        const reconnecting = state?.on == null;
+        acceptReading(current);
+        if (reconnecting) paint();
+        else paintEnergy();
       }
-    } catch {
+    } catch (error) {
       if (open && version === updateVersion) {
-        state.metrics = {};
-        paintEnergy();
+        showFailure(error, true);
+        paint();
       }
     } finally {
       meterPolling = false;
@@ -460,20 +501,21 @@ function showDeviceControls(card) {
     power.disabled = busy || state.on == null;
     fields.replaceChildren(power);
     for (const [setting, info] of Object.entries(state.controls)) {
-      if (!labels[setting]) continue;
+      const labelText = deviceControlLabels[setting];
+      if (!labelText) continue;
       if (info.type === "action") {
-        const action = button(labels[setting], () => update({ setting, value: true }), "quiet");
+        const action = button(labelText, () => update({ setting, value: true }), "quiet");
         action.id = card.kind + "-" + setting;
-        action.disabled = busy;
+        action.disabled = busy || state.on == null;
         fields.append(action);
         continue;
       }
       const wrapper = node("div", "device-setting");
-      const label = node("label", "", labels[setting]);
+      const label = node("label", "", labelText);
       const control = node(info.options ? "select" : "input");
       control.id = card.kind + "-" + setting;
       label.htmlFor = control.id;
-      control.disabled = busy;
+      control.disabled = busy || state.on == null;
       wrapper.append(label);
       if (info.options) {
         control.append(new Option("Selecciona una opción", "", false, false));
@@ -538,8 +580,7 @@ function showDeviceControls(card) {
     }
     $("energy-readings").replaceChildren(...readings);
     emptyEnergy.hidden = light || state.on == null || readings.length > 0;
-    emptyEnergy.textContent = state.demo ? "Este enchufe de la demo no ofrece lecturas de consumo." :
-      "Esta conexión no devolvió lecturas de consumo.";
+    emptyEnergy.textContent = "Conectado. Sin mediciones de consumo disponibles.";
     refreshEnergy.disabled = busy;
     if (!meterShown && readings.length) {
       meterShown = true;
@@ -548,6 +589,22 @@ function showDeviceControls(card) {
     } else if (meterShown) {
       sensorHistory.updateEnergy(card.id, state.metrics ?? {});
     }
+  }
+
+  function acceptReading(current) {
+    state = current;
+    updateDevicePower(card.id, state.on);
+    refreshEnergy.textContent = "Actualizar lecturas";
+    output.textContent = state.on == null ? "Configura el dispositivo en Ajustes → Dispositivos." :
+      state.demo ? "Modo Demo" : "";
+  }
+
+  function showFailure(error, reading) {
+    if (reading || error.offline) {
+      state = { ...state, on: null, controls: state?.controls ?? {}, metrics: {} };
+      refreshEnergy.textContent = "Reintentar conexión";
+    }
+    output.textContent = error.message;
   }
 
   async function update(change) {
@@ -564,14 +621,11 @@ function showDeviceControls(card) {
         state.on = power.on;
         updateDevicePower(card.id, power.on);
       }
-      state = change ? await request(endpoint, { id: card.id, ...change }) : await request(path);
-      updateDevicePower(card.id, state.on);
-      if (open && dialog.open) {
-        output.textContent = state.on == null ? "Configura el dispositivo en Ajustes → Dispositivos." :
-          state.demo ? "Modo Demo" : "";
-      }
+      const current = change ? await request(endpoint, { id: card.id, ...change }) : await request(path);
+      if (open && dialog.open) acceptReading(current);
+      else updateDevicePower(card.id, current.on);
     } catch (error) {
-      if (open && dialog.open) output.textContent = error.message;
+      if (open && dialog.open) showFailure(error, change === undefined);
     } finally {
       pending.delete(card.id);
       busy = false;
@@ -927,7 +981,6 @@ function showSettingsSection(id) {
   if (id === "device-settings") refreshDevices();
   if (id === "integration-settings") refreshIntegrations();
   if (id === "sensor-settings") renderSensorSettings();
-  if (id === "system-settings") refreshSystemInfo();
   if (id === "diagnostic-settings") refreshDiagnostics();
   if (id === "scene-settings") renderSceneSettings();
 }
@@ -1152,8 +1205,8 @@ function appendIntegrationField(form, field, prefix, value = "") {
     control.placeholder = field.placeholder ?? "";
     if (field.maxLength) control.maxLength = field.maxLength;
     if (field.type === "number") {
-      control.min = 1;
-      control.max = 65535;
+      control.min = field.min ?? 1;
+      control.max = field.max ?? 65535;
     }
     if (field.type === "password") {
       control.autocomplete = "new-password";
@@ -1323,7 +1376,7 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
       const otherTypes = integrationState.deviceTypes.filter(type => !supportedKinds.includes(type.id));
       if (otherTypes.length) {
         const group = node("optgroup");
-        group.label = "Con otras integraciones";
+        group.label = "Con otros métodos de conexión";
         group.disabled = true;
         group.append(...otherTypes.map(type => new Option(type.label, type.id)));
         input.control.append(group);
@@ -1337,10 +1390,11 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
         name.value = found.label.slice(0, 45);
         name.dispatchEvent(new Event("input", { bubbles: true }));
       }
-      const channel = controls.get("channel");
-      if (channel && Number.isInteger(found.channel)) {
-        channel.control.value = String(found.channel);
-        channel.control.dispatchEvent(new Event("input", { bubbles: true }));
+      for (const [id, { control, field: descriptor, secret }] of controls) {
+        if (descriptor.discovered && !secret && found[id] != null) {
+          control.value = String(found[id]);
+          control.dispatchEvent(new Event("input", { bubbles: true }));
+        }
       }
     });
     if (target === advancedFields) input.control.addEventListener("invalid", () => { advanced.open = true; });
@@ -1363,6 +1417,8 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
   }
   const result = node("output");
   result.setAttribute("aria-live", "polite");
+  const detected = node("section", "device-preview");
+  detected.hidden = true;
   const status = text => { result.textContent = text; };
   const testLabel = camera ? "Probar visor" : "Probar conexión";
   const testHint = demoNotice || "Pulsa «" + testLabel + "» para habilitar «" + (editing ? "Guardar cambios" : "Guardar dispositivo") + "».";
@@ -1395,12 +1451,33 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
   function changed() {
     version++;
     tested = null;
+    detected.hidden = true;
     submit.disabled = requireTest || Boolean(demoNotice);
     status(requireTest || demoNotice ? testHint : "");
   }
   form.addEventListener("input", event => {
     if (event.target !== placement) changed();
   });
+  function showDetected(response, kind) {
+    const controls = [];
+    if (camera) controls.push("Ver directo");
+    if (typeof response.on === "boolean") controls.push("Encendido y apagado");
+    controls.push(...Object.keys(response.controls ?? {}).map(key => deviceControlLabels[key]).filter(Boolean));
+    controls.push(...(response.capabilities ?? response.actions ?? []).map(action => action.label));
+    if (sensorCard) {
+      const { temperature, humidity, battery } = response.readings;
+      controls.push(...[["Temperatura", temperature], ["Humedad", humidity], ["Batería", battery]]
+        .filter(([, value]) => Number.isFinite(value)).map(([label]) => label));
+    }
+    const metrics = Object.entries(energyMetrics).filter(([key]) => Number.isFinite(response.metrics?.[key]))
+      .map(([, [label]]) => label);
+    const items = [...controls, ...metrics];
+    const list = node("ul");
+    list.append(...items.map(label => node("li", "", label)));
+    detected.replaceChildren(node("h3", "", "Funciones detectadas"), list);
+    if (kind === "plug" && !metrics.length) detected.append(node("p", "", "Sin mediciones de consumo disponibles."));
+    detected.hidden = !items.length && kind !== "plug";
+  }
   let identify;
   const test = button(testLabel, async () => {
     if (identify && [...controls.values()].some(({ control, field }) => field.advanced && control.required && !control.value)) {
@@ -1412,12 +1489,18 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
     const snapshot = payload();
     const attempt = version;
     test.disabled = true;
+    detected.hidden = true;
+    if (requireTest) {
+      tested = null;
+      submit.disabled = true;
+    }
     status(camera ? "Preparando el visor…" : "Consultando el estado del dispositivo…");
     try {
       const response = await request("/api/devices/preview", snapshot);
       if (version !== attempt) return;
       tested = JSON.stringify(snapshot);
       submit.disabled = Boolean(demoNotice);
+      showDetected(response, snapshot.kind || plugin.kind);
       if (camera) {
         showCamera({ label: snapshot.label, viewer: response.viewer });
         status(["Comprueba la imagen en el visor.", demoNotice].filter(Boolean).join(" "));
@@ -1438,7 +1521,7 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
       test.disabled = false;
     }
   });
-  actions.append(test, submit);
+  actions.append(test);
   if (plugin.identify) {
     const choices = node("ul", "integration-devices");
     form.append(choices);
@@ -1540,7 +1623,7 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
     if (alternate) actions.append(button(plugin.alternate.label, () =>
       connectDevice(alternate, { label: name.value, kind: payload().kind }), "quiet"));
   }
-  form.append(actions, result);
+  form.append(actions, result, detected, submit);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (demoNotice) return;
@@ -1678,16 +1761,7 @@ function editSavedDevice(device, editButton) {
   }, "saved-device", device.label);
   const membership = node("fieldset", "device-spaces");
   membership.append(node("legend", "", "Espacios"));
-  const placement = new Map();
-  for (const space of spaces ?? []) {
-    const choice = node("label", "option");
-    const checkbox = node("input");
-    checkbox.type = "checkbox";
-    checkbox.checked = space.cards.includes(device.id);
-    choice.append(checkbox, document.createTextNode(space.label));
-    membership.append(choice);
-    placement.set(space, checkbox);
-  }
+  const placement = cardPlacementInputs(membership, device.id);
   if (placement.size) form.append(membership);
 
   const result = node("output");
@@ -1743,10 +1817,7 @@ function editSavedDevice(device, editButton) {
       if (device.custom) cameras = cameras.map(camera => camera.id === device.id ? { ...camera, label } : camera);
       protectedReads?.add(device.id);
       catalog.set(device.id, { ...catalog.get(device.id), id: device.id, kind: device.kind, label });
-      for (const [space, checkbox] of placement) {
-        if (checkbox.checked && !space.cards.includes(device.id)) space.cards.push(device.id);
-        else if (!checkbox.checked) space.cards = space.cards.filter(id => id !== device.id);
-      }
+      applyCardPlacement(device.id, placement);
       persist();
       if (activeSpace()) renderSettings();
       renderCards();
@@ -1827,7 +1898,7 @@ function editConnection(provider, existing) {
   save.disabled = panelMode === "demo";
   const actions = node("div", "field-row");
   actions.append(save);
-  setSettingsBack("Volver a Integraciones", () => {
+  setSettingsBack("Volver a Conexiones compartidas", () => {
     container.replaceChildren();
     container.hidden = true;
     setSettingsBack();
@@ -2014,25 +2085,57 @@ $("discover-devices").addEventListener("click", async () => {
 
 async function refreshSystemInfo() {
   const refresh = $("refresh-system");
+  if (refresh.disabled) return;
   refresh.disabled = true;
-  $("system-message").textContent = "";
   try {
     const info = await request("/api/system");
     const format = new Intl.NumberFormat("es", { maximumFractionDigits: 1 });
-    const size = value => value == null ? "—" : `${format.format(value / 1024 ** 3)} GiB`;
+    const size = (value, base) => {
+      const gibibytes = base === 1024;
+      const large = value >= base ** 3;
+      const unit = large ? (gibibytes ? "GiB" : "GB") : (gibibytes ? "MiB" : "MB");
+      return `${format.format(value / base ** (large ? 3 : 2))} ${unit}`;
+    };
+    const paint = (id, value, meter, detail = "") => {
+      const card = $("system-settings").querySelector(`[data-resource="${id}"]`);
+      updateText(card.querySelector("strong"), value ?? "—");
+      const gauge = card.querySelector("meter");
+      gauge.hidden = !Number.isFinite(meter);
+      if (!gauge.hidden) gauge.value = Math.max(0, Math.min(100, meter));
+      updateText(card.querySelector("small"), detail || (value == null ? "No disponible" : ""));
+    };
+    const usage = (id, available, total, base) => {
+      if (!Number.isFinite(available) || !Number.isFinite(total) || total <= 0) {
+        paint(id, null, null);
+        return;
+      }
+      const free = Math.max(0, Math.min(total, available));
+      const used = total - free;
+      paint(id, `${size(used, base)} / ${size(total, base)}`, 100 * used / total, `${size(free, base)} disponibles`);
+    };
+    paint("cpu", Number.isFinite(info.cpu_usage) ? `${format.format(info.cpu_usage)} %` : null, info.cpu_usage);
+    usage("ram", info.memory_available, info.memory_total, 1024);
+    usage("storage", info.disk_free, info.disk_total, 1000);
+    paint("temperature", Number.isFinite(info.cpu_temperature) ? `${format.format(info.cpu_temperature)} °C` : null,
+      info.cpu_temperature);
+
+    const model = info.model || info.hostname;
+    updateText($("resource-model"), model ?? "");
+    $("resource-model").hidden = !model;
     const uptime = info.uptime_seconds;
-    const elapsed = uptime == null ? null :
+    const elapsed = !Number.isFinite(uptime) ? null :
       `${Math.floor(uptime / 86400)} d ${Math.floor(uptime / 3600) % 24} h ${Math.floor(uptime / 60) % 60} min`;
-    const readings = [
-      ["Modelo", info.model], ["Nombre del equipo", info.hostname], ["Sistema", info.os],
-      ["Arquitectura", info.architecture],
-      ["Temperatura CPU", info.cpu_temperature == null ? null : `${format.format(info.cpu_temperature)} °C`],
-      ["Tiempo encendida", elapsed], ["RAM disponible", `${size(info.memory_available)} de ${size(info.memory_total)}`],
-      ["Almacenamiento libre", `${size(info.disk_free)} de ${size(info.disk_total)}`],
-    ];
-    $("system-info").replaceChildren(...readings.flatMap(([label, value]) =>
-      [node("dt", "", label), node("dd", "", value ?? "—")]));
-    $("system-message").textContent = info.demo ? "Datos simulados." : "";
+    const join = values => Array.isArray(values) ? values.join(", ") || "Sin dispositivos detectados" : null;
+    const details = (id, rows) => $(id).replaceChildren(...rows.filter(([, value]) => value).flatMap(([label, value]) =>
+      [node("dt", "", label), node("dd", "", value)]));
+    details("system-components", [
+      ["Procesador", info.cpu_model], ["Procesadores lógicos", info.cpu_cores], ["Revisión de placa", info.board_revision],
+      ["Unidad donde está Upic", [info.disk_device, info.disk_filesystem].filter(Boolean).join(" · ")],
+      ["Red", join(info.network_adapters)], ["Bluetooth", join(info.bluetooth_adapters)], ["USB", join(info.usb_devices)],
+    ]);
+    details("system-info", [["Nombre del equipo", info.hostname], ["Sistema operativo", info.os],
+      ["Arquitectura", info.architecture], ["Tiempo encendido", elapsed]]);
+    updateText($("system-message"), info.demo ? "Datos simulados." : "");
   } catch (error) {
     $("system-message").textContent = error.message;
   } finally {
@@ -2040,6 +2143,16 @@ async function refreshSystemInfo() {
   }
 }
 $("refresh-system").addEventListener("click", refreshSystemInfo);
+let systemRefreshTimer;
+$("settings").addEventListener("settingssectionchange", event => {
+  clearInterval(systemRefreshTimer);
+  if (event.detail !== "system-settings") return;
+  refreshSystemInfo();
+  systemRefreshTimer = setInterval(() => {
+    if ($("settings").open && !document.hidden) refreshSystemInfo();
+  }, 4000);
+});
+$("settings").addEventListener("close", () => clearInterval(systemRefreshTimer));
 
 let diagnosticEvents = [];
 const diagnosticLevels = { error: "Error", warning: "Aviso", info: "Información" };

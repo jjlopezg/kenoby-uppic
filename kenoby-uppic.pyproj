@@ -15,7 +15,9 @@
   <ItemGroup>
     <Compile Include="panel.py" />
     <Compile Include="voice.py" />
+    <Compile Include="voice_local.py" />
     <Compile Include="sensor_history.py" />
+    <Compile Include="system_resources.py" />
     <Compile Include="integrations\__init__.py" />
     <Compile Include="integrations\yeelight.py" />
     <Compile Include="integrations\miot.py" />
@@ -33,6 +35,7 @@
     <Content Include="index.html" />
     <Content Include="panel.css" />
     <Content Include="panel.js" />
+    <Content Include="appearance.js" />
     <Content Include="scenes.js" />
     <Content Include="upic.js" />
     <Content Include="voice-worklet.js" />

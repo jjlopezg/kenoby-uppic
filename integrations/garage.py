@@ -75,6 +75,8 @@ def card_controls(config, secrets=None, demo_state=None):
         position = data["attributes"].get("current_position")
     return {
         "status": STATES.get(state, "Estado no disponible"),
+        "capabilities": [{"label": label} for flag, label, *_ in ACTIONS.values()
+                         if type(features) is int and features & flag],
         "actions": [{"id": key, "label": label, "confirm": confirm}
                     for key, (flag, label, _, allowed, confirm) in ACTIONS.items()
                     if type(features) is int and features & flag and state in allowed],

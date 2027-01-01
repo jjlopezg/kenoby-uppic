@@ -42,6 +42,7 @@ const sensorHistory = (() => {
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round(height * ratio);
     const context = canvas.getContext("2d");
+    const palette = getComputedStyle(canvas);
     context.scale(ratio, ratio);
     context.font = "12px system-ui, sans-serif";
     const { min, max } = series.summary;
@@ -57,8 +58,8 @@ const sensorHistory = (() => {
     const x = timestamp => left + (timestamp - series.from) / (series.to - series.from) * (right - left);
     const y = value => bottom - (value - low) / (high - low) * (bottom - top);
     plot = { left, right };
-    context.fillStyle = "#b0c1d9";
-    context.strokeStyle = "#2c415b";
+    context.fillStyle = palette.getPropertyValue("--plot-axis");
+    context.strokeStyle = palette.getPropertyValue("--plot-grid");
     context.textBaseline = "middle";
     context.textAlign = "right";
     for (let tick = 0; tick <= 4; tick++) {
@@ -78,7 +79,7 @@ const sensorHistory = (() => {
       context.fillText(timeLabel.format(timestamp * 1000), x(timestamp), bottom + 16);
     }
     context.beginPath();
-    context.strokeStyle = "#68bcff";
+    context.strokeStyle = palette.getPropertyValue("--plot-line");
     context.lineWidth = 2;
     let previous;
     for (const [timestamp, value] of series.points) {
@@ -92,7 +93,7 @@ const sensorHistory = (() => {
     }
     context.stroke();
     const chosen = series.points[selected] ?? series.points.at(-1);
-    context.fillStyle = "#80e5b3";
+    context.fillStyle = palette.getPropertyValue("--plot-point");
     context.beginPath();
     context.arc(x(chosen[0]), y(chosen[1]), 4, 0, Math.PI * 2);
     context.fill();

@@ -1,10 +1,9 @@
 """Discover and control Shelly Gen2+ switch outputs over the local RPC API."""
 
 from concurrent.futures import ThreadPoolExecutor
-from ipaddress import IPv4Address
 from threading import Event, Lock
 
-from .outlet import reading
+from .outlet import local_address, reading
 
 
 ID = "shelly"
@@ -15,22 +14,11 @@ HELP = "Busca el Shelly en la red o introduce su IPv4. Usa la contraseña del pr
 FIELDS = [
     {"id": "host", "label": "Dirección IPv4", "placeholder": "192.168.1.50", "discover": True, "demo": True},
     {"id": "password", "label": "Contraseña local de Shelly", "type": "password", "optional": True, "maxLength": 128},
-    {"id": "channel", "label": "Salida del Shelly", "advanced": True, "demo": True,
+    {"id": "channel", "label": "Salida del Shelly", "advanced": True, "demo": True, "discovered": True,
      "options": [[str(channel), f"Salida {channel + 1}"] for channel in range(4)]},
 ]
 SERVICE = "_shelly._tcp.local."
 DEMO_DEVICE = {"host": "192.0.2.70", "label": "Enchufe Shelly (demo)", "model": "Shelly Plug S Gen3", "channel": 0}
-
-
-def local_address(host):
-    try:
-        address = IPv4Address(host) if isinstance(host, str) else None
-    except ValueError:
-        return None
-    if (address and address.is_private and not (address.is_loopback or address.is_reserved
-                                                or address.is_unspecified or address.is_link_local)):
-        return str(address)
-    return None
 
 
 def device_config(data, demo):
