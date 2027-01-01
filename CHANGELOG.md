@@ -1,5 +1,10 @@
 # Historial de versiones
 
+## 0.1.10
+
+- **Shelly local.** El asistente descubre enchufes y salidas de relé compatibles de Shelly Gen2 en adelante. La tarjeta muestra las mediciones eléctricas disponibles y su historial de 24 horas o 7 días.
+- **Instalador de la Raspberry Pi.** Prepara un entorno virtual o reutiliza el activo. Instala y comprueba `python-miio` y las dependencias de Shelly antes de configurar el arranque con ese mismo Python.
+
 ## 0.1.9
 
 - **Bluetooth.** Upic puede detectar y probar el reloj Xiaomi LYWSD02MMC (`miaomiaoce.sensor_ht.o2`) con el adaptador Bluetooth del PC en Windows. En Raspberry Pi OS, la lectura usa BlueZ.

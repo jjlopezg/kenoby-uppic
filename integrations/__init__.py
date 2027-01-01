@@ -1,8 +1,8 @@
 """Device integrations explicitly registered by the panel."""
 
-from . import garage, go2rtc, home_assistant, matter, miot, tapo, xiaomi_ble, yeelight
+from . import garage, go2rtc, home_assistant, matter, miot, shelly, tapo, xiaomi_ble, yeelight
 
-DRIVERS = {plugin.ID: plugin for plugin in (yeelight, miot, tapo, matter, go2rtc, garage, xiaomi_ble)}
+DRIVERS = {plugin.ID: plugin for plugin in (yeelight, miot, tapo, shelly, matter, go2rtc, garage, xiaomi_ble)}
 CONNECTION_PROVIDERS = {provider.ID: provider for provider in (home_assistant, tapo, go2rtc)}
 
 STANDARD_CARD_TYPES = {

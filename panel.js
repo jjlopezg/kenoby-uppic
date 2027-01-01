@@ -1219,7 +1219,7 @@ async function testSavedDevice(device, control, result) {
   }
 }
 
-function addHostDiscovery(plugin, host, field) {
+function addHostDiscovery(plugin, host, field, selectDevice) {
   const results = node("ul", "integration-devices");
   const status = node("output");
   status.setAttribute("aria-live", "polite");
@@ -1239,13 +1239,15 @@ function addHostDiscovery(plugin, host, field) {
             host.control.value = address;
             host.control.dispatchEvent(new Event("input", { bubbles: true }));
           }
-          status.textContent = bluetooth ? "Sensor seleccionado. Pulsa Probar conexión." :
-            "IP seleccionada: " + address + ". Introduce su token y pulsa Consultar modelo.";
+          selectDevice(device);
+          status.textContent = plugin.identify ? "IP seleccionada. Introduce el token y pulsa Consultar modelo." :
+            "Equipo seleccionado. Pulsa Probar conexión.";
           results.replaceChildren();
           host.control.focus();
         }, "quiet");
         select.setAttribute("aria-label", (bluetooth ? "Seleccionar sensor " : "Usar IP ") + address);
-        row.append(node("span", "", [address, device.model, device.miotModel].filter(Boolean).join(" · ")), select);
+        const channel = Number.isInteger(device.channel) ? `Salida ${device.channel + 1}` : "";
+        row.append(node("span", "", [address, device.model, device.miotModel, channel].filter(Boolean).join(" · ")), select);
         results.append(row);
       }
       status.textContent = unavailable.length ? "La búsqueda de este protocolo no está disponible en este equipo." :
@@ -1330,7 +1332,17 @@ function connectDevice(plugin, device = {}, editing = false, goBack) {
     }
     if (demo && field.realOnly) input.control.placeholder = "No se utiliza una credencial real en la demo";
     controls.set(field.id, { ...input, secret, field });
-    if (field.discover && plugin.discovery) addHostDiscovery(plugin, input, field);
+    if (field.discover && plugin.discovery) addHostDiscovery(plugin, input, field, found => {
+      if (!name.value && found.label) {
+        name.value = found.label.slice(0, 45);
+        name.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      const channel = controls.get("channel");
+      if (channel && Number.isInteger(found.channel)) {
+        channel.control.value = String(found.channel);
+        channel.control.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
     if (target === advancedFields) input.control.addEventListener("invalid", () => { advanced.open = true; });
   }
   if (advancedFields.children.length) form.append(advanced);

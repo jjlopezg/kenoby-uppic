@@ -8,6 +8,69 @@ const path = require("node:path");
 const { chromium } = require("playwright");
 const Upic = require("../upic.js");
 
+test("Busca y añade un Shelly y muestra su gráfica de consumo", { timeout: 20000 }, async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), "upic-shelly-browser-"));
+  const config = path.join(directory, "config.json");
+  await writeFile(config, '{"devices":[],"sensors":[]}');
+  const fixture = `
+from integrations import shelly
+from panel import main
+
+shelly.discover = lambda demo: [{'host': '192.168.10.50', 'channel': 1, 'label': 'Shelly de prueba', 'model': 'Shelly Gen3'}]
+def rpc(host, method, params=None, secrets=None):
+    if method == 'Shelly.GetDeviceInfo':
+        return {'model': 'Shelly Gen3', 'gen': 3}
+    assert host == '192.168.10.50' and params['id'] == 1
+    return {'output': True, 'apower': 42.5, 'aenergy': {'total': 1360}}
+shelly.rpc = rpc
+main()
+`;
+  const server = spawn(process.env.PYTHON || "python", ["-B", "-c", fixture, "--config", config, "--port", "0"],
+    { cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    const closed = once(server, "close");
+    if (server.kill()) await closed;
+    for (const name of ["config.json", ".sensor-history.sqlite3", ".sensor-history.sqlite3-journal"]) {
+      await rm(path.join(directory, name), { force: true });
+    }
+    await rmdir(directory);
+  });
+  const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
+  const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+  await page.goto(base);
+  await page.tap("#home-menu");
+  await page.tap("#open-settings");
+  await page.tap('[data-section="device-settings"]');
+  await page.tap("#add-device");
+  await page.tap('[data-device-kind="plug"]');
+  await page.selectOption("#manual-device-plugin", "shelly");
+  await page.tap('#manual-device-form button[type="submit"]');
+  await page.getByRole("button", { name: "Buscar IP en la red" }).tap();
+  await page.getByRole("button", { name: "Usar IP 192.168.10.50" }).tap();
+  assert.equal(await page.inputValue("#connect-channel"), "1");
+  await page.getByRole("button", { name: "Probar conexión" }).tap();
+  await page.getByRole("button", { name: "Guardar dispositivo" }).tap();
+  await page.getByRole("button", { name: "Editar Shelly de prueba" }).waitFor();
+  await page.locator("#settings").getByRole("button", { name: "Cerrar Ajustes", exact: true }).tap();
+  const card = page.getByRole("button", { name: "Controles de Shelly de prueba" });
+  const deviceId = await card.getAttribute("data-id");
+  await page.waitForFunction(async id => {
+    const query = new URLSearchParams({ id, metric: "total", period: "day" });
+    const response = await fetch("/api/energy/history?" + query);
+    return (await response.json()).points?.length > 0;
+  }, deviceId);
+  await card.tap();
+  await page.getByText("42,5 W", { exact: true }).waitFor();
+  await page.locator("#history-chart").waitFor();
+  const week = page.waitForResponse(response => response.url().includes("/api/energy/history") && response.url().includes("period=week"));
+  await page.getByRole("button", { name: "7 días" }).tap();
+  assert.equal((await (await week).json()).unit, "kWh");
+  await page.locator("#history-chart").waitFor();
+});
+
 test("La cabecera muestra solo las lecturas que se guardan en Ajustes", { timeout: 20000 }, async t => {
   const directory = await mkdtemp(path.join(tmpdir(), "upic-header-sensors-"));
   const config = path.join(directory, "config.json");

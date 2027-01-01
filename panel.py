@@ -30,7 +30,7 @@ from copy import deepcopy
 
 from integrations import (
     CONNECTION_PROVIDERS, DRIVERS, card_type, connection_provider_id, device_kinds, device_types,
-    bluetooth, miot, plugin_connection_id, programs, xiaomi_ble,
+    bluetooth, miot, plugin_connection_id, programs, shelly, xiaomi_ble,
 )
 from integrations.lighting import choice, color, setting_value, slider
 from integrations.outlet import plug_setting_value
@@ -481,7 +481,7 @@ class Panel:
                     if change:
                         options[change[0]]["value"] = plug_setting_value(options, change)
                     metrics = {}
-                    if matter_meter:
+                    if matter_meter or driver is shelly:
                         metrics = {"power": 24.7 if on else 0, "total": 1.284,
                                    "voltage": 230.1, "current": 0.107 if on else 0, "frequency": 50}
                     elif tapo_meter:
@@ -723,16 +723,17 @@ class Panel:
             raise BlockingIOError("Ya hay una búsqueda de dispositivos en curso.")
         try:
             with self.config_lock:
-                configured = {(item.get("driver"), item.get("host"))
-                              for item in self.devices.values()}
+                configured = list(self.devices.values())
             found, unavailable = [], []
             for plugin in plugins:
                 discover = getattr(plugin, "discover", None)
                 if not callable(discover):
                     continue
                 try:
+                    identity = getattr(plugin, "identity", lambda item: item.get("host"))
+                    existing = {identity(item) for item in configured if item.get("driver") == plugin.ID}
                     for device in discover(self.demo):
-                        if plugin_id is not None or (plugin.ID, device["host"]) not in configured:
+                        if plugin_id is not None or identity(device) not in existing:
                             found.append({**device, "plugin": plugin.ID, "pluginLabel": plugin.LABEL})
                 except OSError:
                     unavailable.append(plugin.LABEL)
@@ -817,6 +818,8 @@ class Panel:
             if self.demo or not existing:
                 self.devices[key] = device
             self.panel_readings.invalidate(key)
+        if not self.demo and device["kind"] in getattr(plugin, "METERING_KINDS", ()):
+            self.history_wake.set()
         return self.describe_device(key)
 
     def update_saved_device(self, key, label=None, *, remove=False):
