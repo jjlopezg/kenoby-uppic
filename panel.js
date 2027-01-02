@@ -175,6 +175,7 @@ function persist() {
     localStorage.setItem(storageKey, JSON.stringify({
       spaces, current, cameras, shortcuts, dockCustomized: true, headerSensors, alarms, calendarEvents, sceneItems,
       favoriteLightColors, reminders,
+      weather: weatherSettings,
     }));
   } catch {
     notify("El navegador no pudo guardar los ajustes.");
@@ -886,6 +887,7 @@ function showDeviceControls(card) {
 function renderCard(card) {
   const tile = node("article", "card");
   if (card.kind === "scene") return renderSceneCard(tile, card);
+  if (card.kind === "weather") return renderWeatherCard(tile, card);
   const glyph = icon(card.kind === "app" ? shortcutTargets[card.app][1] :
     card.cardType?.icon ?? (card.kind === "switch" ? "power" : card.kind), "device-icon");
   const title = node("span", "card-title", card.label);
@@ -959,6 +961,7 @@ function sensorMeasurements(id) {
 }
 
 function updateCard(tile, card) {
+  if (card.kind === "weather") return updateWeatherCard(tile);
   const on = String(card.on === true);
   if (tile.dataset.on !== on) tile.dataset.on = on;
   if (card.kind === "scene") {
@@ -1097,7 +1100,7 @@ function renderCards() {
   const placeholder = grid.querySelector(".empty");
   if (cards.length) placeholder?.remove();
   syncVisibleNodes(grid, cards, visibleCardNodes, card => card.kind === "scene" ? JSON.stringify(card) :
-    JSON.stringify([card.kind, card.label, card.app, card.cardType, card.viewer]), renderCard, updateCard);
+    JSON.stringify([card.kind, card.label, card.app, card.cardType, card.viewer, card.place]), renderCard, updateCard);
   if (cameraPreview && !cameraPreview.tile.isConnected) stopCameraPreview();
   if (!cards.length && !placeholder) {
     const empty = node("div", "card empty");
@@ -1117,6 +1120,7 @@ function renderCards() {
     if (index === page && !dot.hasAttribute("aria-current")) dot.setAttribute("aria-current", "page");
     else if (index !== page && dot.hasAttribute("aria-current")) dot.removeAttribute("aria-current");
   }
+  refreshWeather();
 }
 
 function openCardOrder() {
@@ -1374,10 +1378,10 @@ function openSettings(section) {
   $("settings").showModal();
 }
 
-async function openShortcut(shortcut) {
+async function openShortcut(shortcut, { fromDock = false } = {}) {
   const { app, url, program } = shortcut;
-  if (app === "web") {
-    const address = viewerURL(url);
+  if (app === "web" || (fromDock && app === "youtube")) {
+    const address = viewerURL(app === "web" ? url : multimedia.webAddress(app));
     if (!address) throw new Error("Introduce una dirección HTTP o HTTPS sin credenciales.");
     window.open(address, "_blank", "noopener,noreferrer");
     return "Enlace enviado al navegador.";
@@ -1396,11 +1400,11 @@ async function openShortcut(shortcut) {
 }
 
 function renderShortcuts() {
-  function shortcutButton(item) {
+  function shortcutButton(item, options) {
     const shortcut = button(item.label, async () => {
       setHomeMenu(false);
       try {
-        const message = await openShortcut(item);
+        const message = await openShortcut(item, options);
         if (panelMode === "demo" && message.startsWith("Apertura simulada")) notify(message);
       } catch (error) {
         notify(error.message);
@@ -1409,7 +1413,7 @@ function renderShortcuts() {
     shortcut.prepend(icon(shortcutTargets[item.app]?.[1] ?? "device"));
     return shortcut;
   }
-  $("home-shortcuts").replaceChildren(...shortcuts.map(shortcutButton));
+  $("home-shortcuts").replaceChildren(...shortcuts.map(item => shortcutButton(item)));
   const dock = $("dock-shortcuts");
   const scroll = dock.scrollLeft;
   const sceneButtons = sceneItems.filter(scene => scene.inDock).map(scene => {
@@ -1421,7 +1425,8 @@ function renderShortcuts() {
     control.setAttribute("aria-label", "Activar escena " + scene.label + " desde la barra inferior");
     return control;
   });
-  dock.replaceChildren(...sceneButtons, ...shortcuts.filter(item => item.inDock).map(shortcutButton));
+  const dockButtons = shortcuts.filter(item => item.inDock).map(item => shortcutButton(item, { fromDock: true }));
+  dock.replaceChildren(...sceneButtons, ...dockButtons);
   dock.scrollLeft = scroll;
 }
 
@@ -2958,6 +2963,7 @@ function checkAlarms(now) {
   const alert = $("alarm-alert");
   const items = $("alarm-alert-items");
   if (!alert.open) {
+    document.dispatchEvent(new Event("upic-attention"));
     items.replaceChildren();
     $("alarm-alert-title").textContent = due.length && dueReminders.length ? "Avisos" :
       due.length ? (due.length === 1 ? "Alarma" : "Alarmas") :
@@ -3134,16 +3140,17 @@ function voiceCalendar({ operation, day, label, time }) {
 function renderClockSection() {
   if (clockSection === "calendar") renderCalendar();
   else if (clockSection === "reminders") renderReminders();
-  else renderAlarms();
+  else if (clockSection === "alarms") renderAlarms();
 }
 
 function showClockSection(section) {
   clockSection = section;
-  for (const [tab, panel] of [["alarms", "alarm-tools"], ["calendar", "calendar-tools"], ["reminders", "reminder-tools"]]) {
+  for (const [tab, panel] of [["alarms", "alarm-tools"], ["calendar", "calendar-tools"], ["reminders", "reminder-tools"], ["weather", "weather-tools"]]) {
     $(panel).hidden = tab !== section;
     $("show-" + tab).setAttribute("aria-pressed", String(tab === section));
   }
-  renderClockSection();
+  if (section === "weather") loadWeatherSettings();
+  else renderClockSection();
 }
 
 function openClock(section = clockSection) {
@@ -3160,7 +3167,7 @@ $("open-clock").addEventListener("click", () => openClock());
 $("alarm-indicator").addEventListener("click", () => {
   openClock(alarms.some(alarm => alarm.enabled) ? "alarms" : "reminders");
 });
-for (const tab of ["alarms", "calendar", "reminders"]) {
+for (const tab of ["alarms", "calendar", "reminders", "weather"]) {
   $("show-" + tab).addEventListener("click", () => showClockSection(tab));
 }
 document.addEventListener("pointerup", activateAlarmAudio, { once: true });
@@ -3248,6 +3255,7 @@ function updateClock() {
   updateText($("date"), clockDateFormat.format(now));
   checkAlarms(now);
 }
+initWeather(saved?.weather);
 updateClock();
 updateAlarmIndicator();
 renderShortcuts();

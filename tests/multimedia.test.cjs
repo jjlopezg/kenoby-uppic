@@ -128,8 +128,27 @@ test("Multimedia táctil en modo demo", { timeout: 45000 }, async t => {
     await page.tap("#media-return");
   });
 
-  await t.test("Acceso rápido de YouTube y cierre al salir", async () => {
-    await page.tap("#dock-shortcuts button:nth-child(2)");
+  await t.test("YouTube abre la web desde la barra y el reproductor desde Multimedia", async () => {
+    const context = page.context();
+    const youtube = "https://www.youtube.com/";
+    await context.addCookies([{ name: "test_session", value: "active", url: youtube }]);
+    let cookie;
+    await context.route(youtube, async route => {
+      cookie = (await route.request().allHeaders()).cookie;
+      await route.fulfill({ contentType: "text/html", body: "<title>YouTube simulado</title>" });
+    });
+    const opening = context.waitForEvent("page");
+    await page.locator("#dock-shortcuts").getByRole("button", { name: "YouTube", exact: true }).tap();
+    const tab = await opening;
+    await tab.waitForURL(youtube);
+    await tab.waitForLoadState();
+    assert.equal(cookie, "test_session=active");
+    assert.equal(await tab.evaluate(() => window.opener), null);
+    assert.equal(await page.locator("#media[open]").count(), 0);
+    await tab.close();
+
+    await page.tap("#open-media");
+    await source("youtube");
     await setURL("https://youtu.be/01234567890");
     await page.tap("#media-start");
     assert.equal(await page.getAttribute("#media iframe", "src"),

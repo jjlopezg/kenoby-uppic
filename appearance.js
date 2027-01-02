@@ -2,9 +2,10 @@
 
 (() => {
   const storageKey = "upic-appearance-v1";
-  const defaults = { theme: "dark", transparency: 25, wallpaper: "" };
+  const defaults = { theme: "dark", transparency: 25, wallpaper: "", source: "photo", shade: 60, x: 50, y: 50 };
   const maximumWallpaperLength = 1400000;
   const themes = new Set(["dark", "light", "custom"]);
+  const sources = new Set(["plain", "photo", "ambient"]);
   const root = document.documentElement;
   const find = id => document.getElementById(id);
   const settings = find("settings");
@@ -12,6 +13,11 @@
   const preview = find("appearance-preview");
   const fileInput = find("appearance-file");
   const transparency = find("appearance-transparency");
+  const source = find("appearance-background");
+  const shade = find("appearance-shade");
+  const focusX = find("appearance-focus-x");
+  const focusY = find("appearance-focus-y");
+  const ambientSample = find("appearance-ambient-sample");
   const remove = find("appearance-remove");
   const save = find("appearance-save");
   const message = find("appearance-message");
@@ -20,6 +26,10 @@
   try {
     const stored = JSON.parse(localStorage.getItem(storageKey));
     if (themes.has(stored?.theme)) saved.theme = stored.theme;
+    if (sources.has(stored?.source)) saved.source = stored.source;
+    for (const [key, min, max] of [["shade", 25, 85], ["x", 0, 100], ["y", 0, 100]]) {
+      if (Number.isInteger(stored?.[key]) && stored[key] >= min && stored[key] <= max) saved[key] = stored[key];
+    }
     if (Number.isInteger(stored?.transparency) && stored.transparency >= 0 && stored.transparency <= 65) {
       saved.transparency = stored.transparency;
     }
@@ -33,11 +43,24 @@
   let fileRevision = 0;
   let processing = false;
 
+  function ambientPhase() {
+    const hour = new Date().getHours();
+    if (hour < 6 || hour >= 21) return "night";
+    if (hour < 9) return "dawn";
+    if (hour < 18) return "day";
+    return "dusk";
+  }
+
   function apply(target, appearance) {
     target.dataset.theme = appearance.theme;
     const custom = appearance.theme === "custom";
-    const wallpaper = custom ? appearance.wallpaper : "";
+    const wallpaper = custom && appearance.source === "photo" ? appearance.wallpaper : "";
     target.toggleAttribute("data-wallpaper", Boolean(wallpaper));
+    if (custom && appearance.source === "ambient") {
+      target.dataset.ambient = (target === preview && ambientSample.value) || ambientPhase();
+    } else delete target.dataset.ambient;
+    target.style.setProperty("--wallpaper-shade", `${appearance.shade}%`);
+    target.style.setProperty("--wallpaper-focus", `${appearance.x}% ${appearance.y}%`);
     target.style.setProperty("--card-transparency", `${custom ? appearance.transparency : 0}%`);
     if (wallpaper) target.style.setProperty("--panel-wallpaper", `url("${wallpaper}")`);
     else target.style.removeProperty("--panel-wallpaper");
@@ -48,6 +71,17 @@
     find("appearance-custom").hidden = draft.theme !== "custom";
     transparency.value = draft.transparency;
     find("appearance-transparency-value").value = `${draft.transparency} %`;
+    source.value = draft.source;
+    const photo = draft.source === "photo";
+    const ambient = draft.source === "ambient";
+    find("appearance-photo").hidden = !photo;
+    find("appearance-ambient-options").hidden = !ambient;
+    find("appearance-focus").hidden = !draft.wallpaper;
+    find("appearance-shade-options").hidden = !(ambient || (photo && draft.wallpaper));
+    shade.value = draft.shade;
+    find("appearance-shade-value").value = `${draft.shade} %`;
+    focusX.value = draft.x;
+    focusY.value = draft.y;
     remove.disabled = !draft.wallpaper && !processing;
     save.disabled = processing;
     apply(preview, draft);
@@ -57,6 +91,7 @@
     ++fileRevision;
     processing = false;
     draft = { ...saved };
+    ambientSample.value = "";
     fileInput.value = "";
     message.textContent = "";
     renderEditor();
@@ -95,6 +130,14 @@
   form.addEventListener("input", event => {
     if (event.target.name === "theme") draft.theme = form.elements.theme.value;
     else if (event.target === transparency) draft.transparency = transparency.valueAsNumber;
+    else if (event.target === source) draft.source = source.value;
+    else if (event.target === shade) draft.shade = shade.valueAsNumber;
+    else if (event.target === focusX) draft.x = focusX.valueAsNumber;
+    else if (event.target === focusY) draft.y = focusY.valueAsNumber;
+    else if (event.target === ambientSample) {
+      apply(preview, draft);
+      return;
+    }
     else return;
     if (!processing) message.textContent = "";
     renderEditor();
@@ -112,6 +155,7 @@
       const wallpaper = await prepareWallpaper(file);
       if (revision !== fileRevision) return;
       draft.wallpaper = wallpaper;
+      draft.x = draft.y = 50;
       message.textContent = "";
     } catch (error) {
       if (revision === fileRevision) message.textContent = error.message;
@@ -142,4 +186,10 @@
     message.textContent = "Apariencia guardada.";
   });
   apply(root, saved);
+  setInterval(() => {
+    if (root.dataset.ambient && root.dataset.ambient !== ambientPhase()) apply(root, saved);
+    if (!ambientSample.value && preview.dataset.ambient && preview.dataset.ambient !== ambientPhase()) {
+      apply(preview, draft);
+    }
+  }, 30_000);
 })();

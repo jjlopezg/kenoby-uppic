@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -34,6 +35,8 @@ from integrations.lighting import choice, color, setting_value, slider
 from integrations.outlet import plug_setting_value
 from integrations import go2rtc_install
 import voice
+import weather
+from power import DisplayPower
 from voice_local import LocalVoice
 from sensor_history import ENERGY_UNITS, PERIODS, SAMPLE_SECONDS, SensorHistory, energy_key, source_id
 from system_resources import SystemResources
@@ -45,6 +48,8 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/panel.css": ("panel.css", "text/css"),
     "/panel.js": ("panel.js", "text/javascript"),
+    "/weather.js": ("weather.js", "text/javascript"),
+    "/power.js": ("power.js", "text/javascript"),
     "/cameras": ("camera-monitor.html", "text/html"),
     "/camera-monitor.js": ("camera-monitor.js", "text/javascript"),
     "/appearance.js": ("appearance.js", "text/javascript"),
@@ -277,7 +282,7 @@ class PanelReadings:
 
 class Panel:
     def __init__(self, config, config_dir, demo, allow_shutdown=False, config_path=None, *,
-                 switchable=False, simulate_go2rtc=False):
+                 switchable=False, simulate_go2rtc=False, kiosk=False):
         self.config = config
         self.config_dir = config_dir
         self.demo = demo
@@ -298,6 +303,7 @@ class Panel:
         self.record_event("info", "Sistema", f"Upic {VERSION} iniciado.")
         self.sensor_history = SensorHistory(config_dir / ".sensor-history.sqlite3")
         self.system_resources = SystemResources()
+        self.display_power = DisplayPower(kiosk)
         self.history_wake = Event()
         self.ble = xiaomi_ble.Scanner()
         self.go2rtc = go2rtc_install.Go2RTCInstall(simulate_go2rtc)
@@ -1425,6 +1431,10 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/api/panel":
             return self.reply(200, self.panel.snapshot())
+        if path == "/api/energy":
+            return self.reply(200, self.panel.display_power.status(self.panel.demo))
+        if path in ("/api/weather", "/api/weather/places"):
+            return self.reply(*weather.response(path, parse_qs(urlsplit(self.path).query), self.panel.demo))
         if path == "/api/cameras":
             return self.reply(200, self.panel.camera_catalog())
         if path == "/api/cameras/ptz":
@@ -1537,6 +1547,12 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError):
             return self.reply(400, {"error": "Solicitud no válida"})
         try:
+            if path == "/api/energy/display":
+                sleep = data.get("sleep")
+                if not isinstance(sleep, bool):
+                    return self.reply(400, {"error": "Selecciona un estado de pantalla."})
+                changed = not (sleep and self.panel.demo) and self.panel.display_power.set(sleep)
+                return self.reply(200, {"backlight": changed})
             if path == "/api/cameras/ptz":
                 direction = data.get("direction")
                 if direction not in ("up", "left", "right", "down"):
@@ -1849,7 +1865,13 @@ def main():
     source = config_path if has_config else ROOT / "config.example.json"
     config = json.loads(source.read_text(encoding="utf-8-sig"))
     panel = Panel(config, config_path.parent, args.demo or not has_config,
-                  args.allow_shutdown, config_path, switchable=True, simulate_go2rtc=args.simulate_go2rtc)
+                  args.allow_shutdown, config_path, switchable=True, simulate_go2rtc=args.simulate_go2rtc,
+                  kiosk=args.kiosk)
+    if args.kiosk:
+        def stop_kiosk(_signal, _frame):
+            raise SystemExit(0)
+
+        signal.signal(signal.SIGTERM, stop_kiosk)
     with ThreadingHTTPServer(("127.0.0.1", args.port), partial(Handler, panel=panel)) as server:
         port = server.server_port
         url = "http://127.0.0.1" if port == 80 else f"http://127.0.0.1:{port}"
@@ -1874,6 +1896,7 @@ def main():
         except KeyboardInterrupt:
             pass
         finally:
+            panel.display_power.set(False)
             stop_history.set()
             panel.history_wake.set()
             history_thread.join()

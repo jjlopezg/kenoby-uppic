@@ -449,5 +449,5 @@ const multimedia = (() => {
     $("media-url").value = url;
     return radioStatus(playAudio(name, url), "Sonando " + name + ".");
   }
-  return { open, hasSource: id => sources.has(id), voiceRadio, voiceVolume };
+  return { open, hasSource: id => sources.has(id), webAddress: id => sources.get(id)?.web, voiceRadio, voiceVolume };
 })();

@@ -149,6 +149,9 @@ test("Previsualiza y conserva los temas y el fondo de Apariencia", { timeout: 20
     name: "fondo.png", mimeType: "image/png", buffer: Buffer.from(image, "base64"),
   });
   await page.locator("#appearance-preview[data-wallpaper]").waitFor();
+  await page.locator("#appearance-focus-x").fill("75");
+  await page.locator("#appearance-shade").fill("48");
+  assert.equal(await preview.evaluate(el => el.style.getPropertyValue("--wallpaper-focus")), "75% 50%");
   await page.getByRole("slider", { name: "Transparencia de las tarjetas" }).fill("45");
   assert.equal(await preview.evaluate(el => el.style.getPropertyValue("--card-transparency")), "45%");
   assert.equal(await root.getAttribute("data-wallpaper"), null);
@@ -156,12 +159,145 @@ test("Previsualiza y conserva los temas y el fondo de Apariencia", { timeout: 20
   await page.reload();
   await page.locator('html[data-theme="custom"][data-wallpaper]').waitFor();
   assert.equal(await root.evaluate(el => el.style.getPropertyValue("--card-transparency")), "45%");
+  assert.equal(await root.evaluate(el => el.style.getPropertyValue("--wallpaper-shade")), "48%");
   await openAppearance();
   await page.getByRole("button", { name: "Quitar fondo" }).tap();
   assert.equal(await preview.getAttribute("data-wallpaper"), null);
   assert.notEqual(await root.getAttribute("data-wallpaper"), null);
   await save.tap();
   assert.equal(await root.getAttribute("data-wallpaper"), null);
+  await page.selectOption("#appearance-background", "ambient");
+  await page.selectOption("#appearance-ambient-sample", "dusk");
+  assert.equal(await preview.getAttribute("data-ambient"), "dusk");
+  assert.equal(await root.getAttribute("data-ambient"), null);
+  await page.clock.setFixedTime(new Date(2030, 0, 10, 12, 0));
+  await save.tap();
+  assert.equal(await root.getAttribute("data-ambient"), "day");
+  await page.reload();
+  assert.equal(await root.getAttribute("data-ambient"), "day");
+});
+
+test("Activa el tiempo desde Reloj, conserva sus espacios y muestra los cinco días", { timeout: 20000 }, async t => {
+  const config = path.join(tmpdir(), `upic-weather-browser-${process.pid}.json`);
+  const server = spawn(process.env.PYTHON || "python",
+    ["-B", "panel.py", "--demo", "--config", config, "--port", "0"],
+    { cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    const closed = once(server, "close");
+    if (server.kill()) await closed;
+  });
+  const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
+  const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+  page.setDefaultTimeout(5000);
+  await page.goto(base);
+  await page.getByRole("button", { name: "Oficina", exact: true }).waitFor();
+  const weather = page.locator("#cards .weather-card");
+  assert.equal(await weather.count(), 0);
+  await page.tap("#open-clock");
+  await page.tap("#show-weather");
+  await page.fill("#weather-query", "Valencia");
+  await page.locator("#weather-search").getByRole("button", { name: "Buscar" }).tap();
+  await page.locator("#weather-places option", { hasText: "Valencia" }).waitFor({ state: "attached" });
+  await page.getByLabel("Casa", { exact: true }).uncheck();
+  await page.getByLabel("Oficina", { exact: true }).check();
+  await page.tap("#save-weather");
+  await page.getByText("Tarjeta guardada.").waitFor();
+  await page.getByRole("button", { name: "Cerrar reloj" }).tap();
+  assert.equal(await weather.count(), 0);
+  await page.getByRole("button", { name: "Oficina", exact: true }).tap();
+  await weather.getByText("Demo · 5 días").waitFor();
+  assert.equal(await weather.locator(".card-title").textContent(), "Tiempo en Valencia");
+  assert.equal(await weather.locator(".weather-day").count(), 5);
+  assert.equal(await weather.getAttribute("data-sky"), "clear");
+  const backdrop = () => weather.evaluate(tile => {
+    const style = getComputedStyle(tile, "::before");
+    return { image: style.backgroundImage, opacity: style.opacity, inset: style.inset };
+  });
+  const opaque = await backdrop();
+  assert.match(opaque.image, /^radial-gradient/);
+  assert.equal(opaque.opacity, "1");
+  assert.equal(opaque.inset, "0px");
+  await page.evaluate(() => document.documentElement.style.setProperty("--card-transparency", "60%"));
+  assert.equal((await backdrop()).opacity, "0.4");
+  assert.equal(await weather.locator("button").evaluate(el => getComputedStyle(el).opacity), "1");
+  assert.match(await page.locator("#home-menu").evaluate(el => getComputedStyle(el).backgroundColor), /\/ 0\.4\)$/);
+  assert.equal(await weather.locator(".weather-now strong").textContent(), "22°");
+  const thirdDay = weather.locator(".weather-day").nth(2);
+  assert.equal(await thirdDay.locator(".weather-high").textContent(), "19°");
+  assert.equal(await thirdDay.locator(".weather-low").textContent(), "13°");
+  assert.equal(await thirdDay.locator(".weather-rain-chance").textContent(), "80%");
+  assert.equal(await thirdDay.locator(".weather-range").isVisible(), true);
+  await page.setViewportSize({ width: 360, height: 720 });
+  await thirdDay.getByText("80%").waitFor();
+  assert.equal(await thirdDay.locator(".weather-range").isVisible(), false);
+  const firstDay = await weather.locator(".weather-day").first().boundingBox();
+  const fourthDay = await weather.locator(".weather-day").nth(3).boundingBox();
+  assert.ok(fourthDay.y >= firstDay.y + firstDay.height);
+  await page.setViewportSize({ width: 800, height: 480 });
+  await weather.getByRole("button").tap();
+  await page.getByText("Datos de demostración.", { exact: false }).waitFor();
+  assert.equal(await page.locator("#weather-title").textContent(), "Tiempo en Valencia");
+  assert.equal(await page.locator("#weather-current").textContent(), "22° · Despejado · Humedad 48 % · Viento 11 km/h");
+  assert.equal(await page.locator("#weather-current use").getAttribute("href"), "#icon-sun");
+  assert.equal(await page.locator("#weather-detail-days .weather-day").count(), 5);
+  const detailDay = page.locator("#weather-detail-days .weather-day").nth(2);
+  assert.equal(await detailDay.locator(".weather-rain-chance").textContent(), "80%");
+  assert.equal(await detailDay.locator(".weather-range").isVisible(), true);
+  await page.reload();
+  await weather.getByText("Demo · 5 días").waitFor();
+  await weather.getByRole("button").tap();
+  await page.tap("#configure-weather");
+  await page.uncheck("#weather-enabled");
+  await page.tap("#save-weather");
+  await page.getByText("Tarjeta desactivada.").waitFor();
+  assert.equal(await weather.count(), 0);
+});
+
+test("Muestra la batería y consume el primer toque al salir del reposo", { timeout: 20000 }, async t => {
+  const config = path.join(tmpdir(), `upic-energy-browser-${process.pid}.json`);
+  const server = spawn(process.env.PYTHON || "python",
+    ["-B", "panel.py", "--demo", "--config", config, "--port", "0"],
+    { cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    const closed = once(server, "close");
+    if (server.kill()) await closed;
+  });
+  const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
+  const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+  page.setDefaultTimeout(5000);
+  await page.clock.install();
+  await page.route("**/api/network", route => route.fulfill({ json: { wifi: false, ethernet: true } }));
+  await page.goto(base);
+  const wifi = page.locator('#network-wifi[data-state="off"]');
+  const ethernet = page.locator('#network-ethernet[data-state="on"]');
+  await wifi.waitFor();
+  await ethernet.waitFor();
+  const dot = locator => locator.evaluate(el => getComputedStyle(el, "::after").backgroundColor);
+  assert.equal(await dot(wifi), "rgba(0, 0, 0, 0)");
+  assert.equal(await dot(ethernet), await ethernet.locator("svg").evaluate(el => getComputedStyle(el).color));
+  await page.getByRole("button", { name: /Batería 76/ }).tap();
+  await page.selectOption("#screen-timeout", "1");
+  await page.tap("#try-screen-sleep");
+  await page.locator("#screen-sleep").waitFor();
+  await page.tap("#wake-screen");
+  await page.locator("#screen-sleep").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#settings").isVisible(), true);
+  await page.getByRole("button", { name: "Cerrar Ajustes" }).tap();
+  await page.reload();
+  await page.clock.fastForward(61_000);
+  await page.locator("#screen-sleep").waitFor();
+  const clock = await page.locator("#open-clock").boundingBox();
+  await page.touchscreen.tap(clock.x + clock.width / 2, clock.y + clock.height / 2);
+  await page.locator("#screen-sleep").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#clock-tools").isVisible(), false);
+  await page.tap("#open-clock");
+  assert.equal(await page.locator("#clock-tools").isVisible(), true);
 });
 
 test("Busca y añade un Shelly, distingue la desconexión y muestra las funciones de Tuya", { timeout: 20000 }, async t => {

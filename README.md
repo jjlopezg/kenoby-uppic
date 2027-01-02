@@ -22,7 +22,11 @@ El historial se recoge en segundo plano y cede el dispositivo cuando hay una pet
 
 ## Personalizar la pantalla
 
-En **Ajustes → Apariencia**, elige **Oscuro**, **Claro** o **Personalizado**. Con **Personalizado** puedes elegir un fondo JPG, PNG o WebP y ajustar la transparencia de las tarjetas. Los cambios se muestran en la vista previa. Pulsa **Guardar apariencia** para aplicarlos. El tema y la imagen se guardan en el navegador de ese panel.
+En **Ajustes → Apariencia**, elige **Oscuro**, **Claro** o **Personalizado**. Con **Personalizado** puedes usar una foto JPG, PNG o WebP, ajustar su enfoque y cuánto se oscurece, o elegir un fondo que cambia con la hora local. La vista previa muestra también la transparencia de las tarjetas. Pulsa **Guardar apariencia** para aplicar los cambios en ese navegador.
+
+En **Reloj → Tiempo**, busca tu localidad, activa la tarjeta y marca los espacios en los que debe salir. La tarjeta muestra cinco días y, al tocarla, abre la previsión detallada. El modo Real usa [Open-Meteo](https://open-meteo.com/) y el modo Demo usa datos de ejemplo.
+
+En **Ajustes → Ahorro de energía**, elige cuánto tiempo de inactividad debe pasar antes del reposo. Toca la pantalla para despertarla. El apagado físico requiere iniciar Upic en modo quiosco y que Linux exponga un único control de retroiluminación con permiso de escritura para el usuario del quiosco. En otros equipos Upic oscurece el panel. El indicador junto a Wi-Fi y LAN muestra el nivel de batería si el sistema operativo lo informa.
 
 En **Inicio → Ajustes** o con **+**, crea, renombra o borra espacios y marca las tarjetas de cada uno. El navegador conserva estos ajustes. La cuadrícula se adapta hasta ocho tarjetas por página a 800 × 480. Los puntos y el gesto horizontal cambian de página.
 

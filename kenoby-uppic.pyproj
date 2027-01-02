@@ -18,6 +18,8 @@
     <Compile Include="voice_local.py" />
     <Compile Include="sensor_history.py" />
     <Compile Include="system_resources.py" />
+    <Compile Include="weather.py" />
+    <Compile Include="power.py" />
     <Compile Include="integrations\__init__.py" />
     <Compile Include="integrations\yeelight.py" />
     <Compile Include="integrations\miot.py" />
@@ -35,6 +37,8 @@
     <Content Include="index.html" />
     <Content Include="panel.css" />
     <Content Include="panel.js" />
+    <Content Include="weather.js" />
+    <Content Include="power.js" />
     <Content Include="camera-monitor.html" />
     <Content Include="camera-monitor.js" />
     <Content Include="appearance.js" />

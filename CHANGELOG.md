@@ -1,5 +1,13 @@
 # Historial de versiones
 
+## 0.1.14
+
+- **Tiempo.** Desde Reloj puedes elegir la localidad y los espacios de la tarjeta. El fondo cambia con el tiempo actual, la vista se adapta al espacio y el detalle muestra mínimas, máximas y lluvia para cinco días.
+- **Apariencia.** Encuadre y oscurecimiento para fotos propias, fondo que cambia con la hora y transparencia compartida por las tarjetas y la barra inferior.
+- **Ahorro de energía.** Reposo por inactividad y reactivación con un toque. En quioscos compatibles, Upic puede apagar la retroiluminación.
+- **Cabecera.** Indicadores translúcidos de Voz, Wi-Fi, Ethernet, Bluetooth y batería cuando el sistema la detecta.
+- **YouTube.** El acceso de la barra inferior abre YouTube directamente en el mismo perfil del navegador, con la sesión iniciada en ese perfil.
+
 ## 0.1.13
 
 - **Reloj.** Alarmas con una vista renovada, calendario con agenda del día y citas con hora opcional.
