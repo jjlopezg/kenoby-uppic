@@ -66,7 +66,9 @@ Cierra la configuración inicial y reinicia. Upic abre Chromium en pantalla comp
 
 ## Accesos rápidos
 
-En **Ajustes → Accesos rápidos**, elige una aplicación de Upic, escribe la URL de una página web o pulsa **Examinar…** para elegir un ejecutable del equipo que sirve el panel. **Probar** abre el destino sin guardar el acceso. Marca **Mostrar también en la barra inferior** si quieres verlo allí además de en Inicio.
+En **Ajustes → Accesos rápidos**, cada fila tiene **Probar** y **Editar**. Pulsa **Añadir acceso** para elegir una aplicación de Upic, una página web o un ejecutable local. En la ficha puedes probar el destino antes de guardar, marcar **Mostrar también en la barra inferior** o eliminar un acceso guardado.
+
+Al elegir YouTube, puedes abrirlo en el reproductor de Upic o en su web. La web utiliza la sesión del navegador donde está abierto Upic.
 
 El selector de ejecutables usa el escritorio del equipo. En la Pi necesita un entorno gráfico y el paquete `python3-tk`. La demo ofrece un programa de ejemplo y simula su apertura.
 

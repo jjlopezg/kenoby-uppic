@@ -76,7 +76,7 @@ function weatherDays(days, detail = false) {
   return days.map((day, index) => {
     const [condition, glyph] = weatherCondition(day.code);
     const label = index ? weatherWeekday.format(new Date(day.date + "T12:00:00")).replace(".", "") : "Hoy";
-    const cell = node("span", index === 0 ? "weather-day weather-today" : "weather-day");
+    const cell = node("span", "weather-day");
     const hasRange = Number.isFinite(day.min) && Number.isFinite(day.max);
     const range = node("span", "weather-range");
     range.setAttribute("aria-hidden", "true");

@@ -1336,6 +1336,7 @@ function showSettingsSection(id) {
   dialog.dispatchEvent(new CustomEvent("settingssectionchange", { detail: settingsSection }));
   if (id === "wifi-settings") refreshConnectionSettings();
   if (id === "bluetooth-settings") refreshBluetoothDevices();
+  if (id === "shortcut-settings") showShortcutList();
   if (id === "device-settings") refreshDevices();
   if (id === "integration-settings") refreshIntegrations();
   if (id === "sensor-settings") renderSensorSettings();
@@ -1373,14 +1374,17 @@ function openSettings(section) {
   setHomeMenu(false);
   $("settings-message").textContent = "";
   if (activeSpace()) renderSettings();
-  renderShortcutSettings();
   showSettingsSection(section);
   $("settings").showModal();
 }
 
-async function openShortcut(shortcut, { fromDock = false } = {}) {
+function youtubeShortcutMode(shortcut) {
+  return shortcut.youtubeMode ?? (shortcut.inDock ? "web" : "panel");
+}
+
+async function openShortcut(shortcut) {
   const { app, url, program } = shortcut;
-  if (app === "web" || (fromDock && app === "youtube")) {
+  if (app === "web" || (app === "youtube" && youtubeShortcutMode(shortcut) === "web")) {
     const address = viewerURL(app === "web" ? url : multimedia.webAddress(app));
     if (!address) throw new Error("Introduce una dirección HTTP o HTTPS sin credenciales.");
     window.open(address, "_blank", "noopener,noreferrer");
@@ -1400,11 +1404,11 @@ async function openShortcut(shortcut, { fromDock = false } = {}) {
 }
 
 function renderShortcuts() {
-  function shortcutButton(item, options) {
+  function shortcutButton(item) {
     const shortcut = button(item.label, async () => {
       setHomeMenu(false);
       try {
-        const message = await openShortcut(item, options);
+        const message = await openShortcut(item);
         if (panelMode === "demo" && message.startsWith("Apertura simulada")) notify(message);
       } catch (error) {
         notify(error.message);
@@ -1413,7 +1417,7 @@ function renderShortcuts() {
     shortcut.prepend(icon(shortcutTargets[item.app]?.[1] ?? "device"));
     return shortcut;
   }
-  $("home-shortcuts").replaceChildren(...shortcuts.map(item => shortcutButton(item)));
+  $("home-shortcuts").replaceChildren(...shortcuts.map(shortcutButton));
   const dock = $("dock-shortcuts");
   const scroll = dock.scrollLeft;
   const sceneButtons = sceneItems.filter(scene => scene.inDock).map(scene => {
@@ -1425,19 +1429,65 @@ function renderShortcuts() {
     control.setAttribute("aria-label", "Activar escena " + scene.label + " desde la barra inferior");
     return control;
   });
-  const dockButtons = shortcuts.filter(item => item.inDock).map(item => shortcutButton(item, { fromDock: true }));
+  const dockButtons = shortcuts.filter(item => item.inDock).map(shortcutButton);
   dock.replaceChildren(...sceneButtons, ...dockButtons);
   dock.scrollLeft = scroll;
 }
 
 let shortcutProgram;
 let shortcutEditorVersion = 0;
+let editingShortcutId;
+
+function shortcutSummary(shortcut) {
+  const { app, url, program, inDock } = shortcut;
+  let destination = shortcutTargets[app]?.[0] ?? "Aplicación de Upic";
+  if (app === "web") {
+    const address = viewerURL(url ?? "");
+    destination = address ? new URL(address).host : "Página web";
+  } else if (app === "program") {
+    destination = program?.path?.split(/[\\/]/).pop() || "Programa local";
+  } else if (app === "youtube") {
+    destination = youtubeShortcutMode(shortcut) === "web" ? "Abrir en la web" : "Abrir en Upic";
+  }
+  return inDock ? destination + " · En barra inferior" : destination;
+}
+
+function showShortcutList(message = "", focusId) {
+  shortcutEditorVersion++;
+  editingShortcutId = undefined;
+  $("shortcut-overview").hidden = false;
+  $("shortcut-form").hidden = true;
+  $("shortcut-message").textContent = message;
+  $("shortcut-empty").hidden = shortcuts.length > 0;
+  setSettingsBack();
+  let focus = $("add-managed-shortcut");
+  $("managed-shortcuts").replaceChildren(...shortcuts.map(shortcut => {
+    const row = node("li", "device-row");
+    const badge = node("span", "device-row-icon");
+    badge.append(icon(shortcutTargets[shortcut.app]?.[1] ?? "device"));
+    const info = node("div", "device-row-info");
+    info.append(node("strong", "", shortcut.label), node("small", "", shortcutSummary(shortcut)));
+    const actions = node("div", "device-row-actions");
+    const test = button("Probar", () => testShortcut(test, () => shortcut), "quiet");
+    test.setAttribute("aria-label", "Probar " + shortcut.label);
+    const edit = button("Editar", () => editShortcut(shortcut), "quiet");
+    edit.setAttribute("aria-label", "Editar " + shortcut.label);
+    if (shortcut.id === focusId) focus = edit;
+    actions.append(test, edit);
+    row.append(badge, info, actions);
+    return row;
+  }));
+  focus.focus();
+}
 
 function updateShortcutDestination() {
   const type = $("shortcut-type").value;
   const isWeb = type === "web";
+  const isYouTube = type === "app" && $("shortcut-app").value === "youtube";
   $("shortcut-upic").hidden = type !== "app";
   $("shortcut-app").disabled = type !== "app";
+  $("shortcut-youtube-options").hidden = !isYouTube;
+  $("shortcut-youtube-mode").disabled = !isYouTube;
   $("shortcut-web").hidden = !isWeb;
   $("shortcut-url").required = isWeb;
   $("shortcut-url").disabled = !isWeb;
@@ -1445,22 +1495,25 @@ function updateShortcutDestination() {
   $("shortcut-path").value = shortcutProgram?.path ?? "";
 }
 
-function renderShortcutSettings(id = "") {
+function editShortcut(shortcut) {
   shortcutEditorVersion++;
-  const shortcut = shortcuts.find(item => item.id === id);
-  $("shortcut-select").replaceChildren(new Option("Nuevo acceso rápido", ""),
-    ...shortcuts.map(item => new Option(item.label, item.id)));
-  $("shortcut-select").value = id;
+  editingShortcutId = shortcut?.id;
+  $("shortcut-overview").hidden = true;
+  $("shortcut-form").hidden = false;
+  $("shortcut-editor-title").textContent = shortcut ? "Editar acceso" : "Añadir acceso";
+  setSettingsBack("Volver a Accesos rápidos", () => showShortcutList("", shortcut?.id));
   $("shortcut-name").value = shortcut?.label ?? "";
   const type = ["web", "program"].includes(shortcut?.app) ? shortcut.app : "app";
   $("shortcut-type").value = type;
   $("shortcut-app").value = type === "app" ? shortcut?.app ?? "ictest" : "ictest";
+  $("shortcut-youtube-mode").value = shortcut?.app === "youtube" ? youtubeShortcutMode(shortcut) : "web";
   $("shortcut-url").value = shortcut?.url ?? "";
   shortcutProgram = shortcut?.program;
   $("shortcut-in-dock").checked = Boolean(shortcut?.inDock);
-  $("delete-shortcut").disabled = !shortcut;
+  $("delete-shortcut").hidden = !shortcut;
   $("shortcut-message").textContent = "";
   updateShortcutDestination();
+  $("shortcut-editor-title").focus();
 }
 
 async function refreshNetwork() {
@@ -2570,7 +2623,8 @@ $("shortcut-type").addEventListener("change", () => {
   $("shortcut-message").textContent = "";
   updateShortcutDestination();
 });
-$("shortcut-select").addEventListener("change", event => renderShortcutSettings(event.target.value));
+$("shortcut-app").addEventListener("change", updateShortcutDestination);
+$("add-managed-shortcut").addEventListener("click", () => editShortcut());
 function shortcutDraft() {
   const type = $("shortcut-type").value;
   if (type === "program") {
@@ -2584,7 +2638,8 @@ function shortcutDraft() {
     if (!url) throw new Error("Introduce una dirección HTTP o HTTPS sin credenciales.");
     return { app: "web", url };
   }
-  return { app: $("shortcut-app").value };
+  const app = $("shortcut-app").value;
+  return app === "youtube" ? { app, youtubeMode: $("shortcut-youtube-mode").value } : { app };
 }
 
 $("shortcut-choose-program").addEventListener("click", async event => {
@@ -2608,21 +2663,22 @@ $("shortcut-choose-program").addEventListener("click", async event => {
   }
 });
 
-$("try-shortcut").addEventListener("click", async event => {
-  const control = event.currentTarget;
+async function testShortcut(control, readShortcut) {
   const version = shortcutEditorVersion;
   const output = $("shortcut-message");
   control.disabled = true;
   output.textContent = "";
   try {
-    const message = await openShortcut(shortcutDraft());
+    const message = await openShortcut(readShortcut());
     if (version === shortcutEditorVersion) output.textContent = message;
   } catch (error) {
     if (version === shortcutEditorVersion) output.textContent = error.message;
   } finally {
     control.disabled = false;
   }
-});
+}
+
+$("try-shortcut").addEventListener("click", event => testShortcut(event.currentTarget, shortcutDraft));
 
 $("shortcut-form").addEventListener("submit", event => {
   event.preventDefault();
@@ -2635,23 +2691,21 @@ $("shortcut-form").addEventListener("submit", event => {
     $("shortcut-message").textContent = error.message;
     return;
   }
-  const selected = $("shortcut-select").value;
+  const selected = editingShortcutId;
   const shortcut = { id: selected || crypto.randomUUID(), label, ...destination, inDock: $("shortcut-in-dock").checked };
   shortcuts = selected ? shortcuts.map(item => item.id === selected ? shortcut : item) :
     [...shortcuts, shortcut];
   persist();
   renderShortcuts();
-  renderShortcutSettings(shortcut.id);
-  $("shortcut-message").textContent = "Acceso guardado.";
+  showShortcutList("Acceso guardado.", shortcut.id);
 });
 $("delete-shortcut").addEventListener("click", () => {
-  const shortcut = shortcuts.find(item => item.id === $("shortcut-select").value);
-  if (!shortcut || !confirm(`¿Eliminar «${shortcut.label}» de Inicio?`)) return;
+  const shortcut = shortcuts.find(item => item.id === editingShortcutId);
+  if (!shortcut || !confirm(`¿Eliminar el acceso «${shortcut.label}»?`)) return;
   shortcuts = shortcuts.filter(item => item.id !== shortcut.id);
   persist();
   renderShortcuts();
-  renderShortcutSettings();
-  $("shortcut-message").textContent = "Acceso eliminado.";
+  showShortcutList("Acceso eliminado.");
 });
 
 function spaceName(input, skip) {
@@ -2792,6 +2846,7 @@ $("open-settings").addEventListener("click", () => openSettings());
 $("network-indicators").addEventListener("click", () => openSettings("wifi-settings"));
 $("add-shortcut").addEventListener("click", () => {
   openSettings("shortcut-settings");
+  editShortcut();
   $("shortcut-name").focus();
 });
 $("open-shutdown").addEventListener("click", () => {

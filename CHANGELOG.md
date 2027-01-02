@@ -1,5 +1,11 @@
 # Historial de versiones
 
+## 0.1.15
+
+- **Accesos rápidos.** Ajustes muestra una lista con **Añadir acceso** arriba y **Probar** y **Editar** en cada fila. La ficha permite cambiar el destino, mostrar el acceso en la barra inferior o eliminarlo.
+- **YouTube.** Cada acceso permite elegir entre abrir la web con la sesión del navegador o usar el reproductor de Upic.
+- **Tiempo.** El borde rodea toda la tarjeta y las cinco filas de la previsión comparten el mismo fondo.
+
 ## 0.1.14
 
 - **Tiempo.** Desde Reloj puedes elegir la localidad y los espacios de la tarjeta. El fondo cambia con el tiempo actual, la vista se adapta al espacio y el detalle muestra mínimas, máximas y lluvia para cinco días.

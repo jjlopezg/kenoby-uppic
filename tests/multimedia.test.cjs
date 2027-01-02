@@ -128,7 +128,7 @@ test("Multimedia táctil en modo demo", { timeout: 45000 }, async t => {
     await page.tap("#media-return");
   });
 
-  await t.test("YouTube abre la web desde la barra y el reproductor desde Multimedia", async () => {
+  await t.test("YouTube abre la web o el reproductor según el acceso guardado", async () => {
     const context = page.context();
     const youtube = "https://www.youtube.com/";
     await context.addCookies([{ name: "test_session", value: "active", url: youtube }]);
@@ -157,6 +157,58 @@ test("Multimedia táctil en modo demo", { timeout: 45000 }, async t => {
     assert.ok(box.width >= 480 && box.height >= 270);
     await page.tap("#media-close");
     await page.waitForSelector("#media iframe", { state: "detached" });
+
+    await page.tap("#home-menu");
+    await page.tap("#open-settings");
+    await page.getByRole("button", { name: "Accesos rápidos", exact: true }).tap();
+    const list = page.locator("#managed-shortcuts");
+    const youtubeLink = list.getByRole("listitem").filter({ has: page.getByText("YouTube", { exact: true }) });
+    await youtubeLink.getByText("Abrir en la web · En barra inferior").waitFor();
+    const testingRow = context.waitForEvent("page");
+    await youtubeLink.getByRole("button", { name: "Probar YouTube", exact: true }).tap();
+    const rowPreview = await testingRow;
+    await rowPreview.waitForURL(youtube);
+    await rowPreview.close();
+
+    await page.getByRole("button", { name: "Añadir acceso", exact: true }).tap();
+    assert.equal(await page.inputValue("#shortcut-name"), "");
+    await page.selectOption("#shortcut-app", "youtube");
+    assert.equal(await page.inputValue("#shortcut-youtube-mode"), "web");
+    const testing = context.waitForEvent("page");
+    await page.tap("#try-shortcut");
+    const preview = await testing;
+    await preview.waitForURL(youtube);
+    await preview.close();
+
+    await page.fill("#shortcut-name", "YouTube de prueba");
+    await page.getByRole("button", { name: "Guardar acceso", exact: true }).tap();
+    const newLink = list.getByRole("listitem").filter({ hasText: "YouTube de prueba" });
+    await newLink.getByRole("button", { name: "Editar YouTube de prueba", exact: true }).tap();
+    await page.getByRole("button", { name: "Volver a Accesos rápidos" }).tap();
+    assert.equal(await newLink.getByRole("button", { name: "Editar YouTube de prueba", exact: true })
+      .evaluate(control => control === document.activeElement), true);
+    await newLink.getByRole("button", { name: "Editar YouTube de prueba", exact: true }).tap();
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", { name: "Eliminar", exact: true }).tap();
+    await page.getByText("Acceso eliminado.").waitFor();
+    assert.equal(await newLink.count(), 0);
+
+    await youtubeLink.getByRole("button", { name: "Editar YouTube", exact: true }).tap();
+    await page.selectOption("#shortcut-youtube-mode", "panel");
+    await page.uncheck("#shortcut-in-dock");
+    await page.getByRole("button", { name: "Guardar acceso", exact: true }).tap();
+    await youtubeLink.getByText("Abrir en Upic", { exact: true }).waitFor();
+    assert.equal(await page.locator("#dock-shortcuts").getByRole("button", { name: "YouTube", exact: true }).count(), 0);
+    await youtubeLink.getByRole("button", { name: "Editar YouTube", exact: true }).tap();
+    assert.equal(await page.inputValue("#shortcut-youtube-mode"), "panel");
+    await page.check("#shortcut-in-dock");
+    assert.equal(await page.isChecked("#shortcut-in-dock"), true);
+    await page.getByRole("button", { name: "Guardar acceso", exact: true }).tap();
+    await page.reload();
+    await page.locator("#dock-shortcuts").getByRole("button", { name: "YouTube", exact: true }).tap();
+    await page.locator("#media[open]").waitFor();
+    assert.equal(await page.getAttribute('#media-sources [data-id="youtube"]', "aria-pressed"), "true");
+    await page.tap("#media-close");
   });
 
   await t.test("Amazon usa el lanzador solo con un destino válido", async () => {

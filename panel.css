@@ -150,6 +150,10 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
   background: radial-gradient(ellipse at 86% 0%, var(--weather-glow), transparent 68%),
     linear-gradient(145deg, var(--weather-top), var(--weather-base) 82%);
 }
+.weather-card::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 34%, transparent);
+}
 .weather-card[data-sky="clear"] { --weather-glow: #397c93; --weather-top: #255975; --weather-base: #0c2b49; }
 .weather-card[data-sky="mixed"] { --weather-glow: #5a7397; --weather-top: #334d72; --weather-base: #162d49; }
 .weather-card[data-sky="cloudy"] { --weather-glow: #526983; --weather-top: #364c65; --weather-base: #1c2a43; }
@@ -172,10 +176,6 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
   font-size: clamp(10px, min(4cqw, 8cqh), 14px); }
 .weather-card .weather-day {
   background: color-mix(in srgb, #07182e5e var(--weather-opacity), transparent);
-}
-.weather-card .weather-today {
-  background: color-mix(in srgb, #07182e88 var(--weather-opacity), transparent);
-  box-shadow: inset 0 0 0 1px #b5dfff47;
 }
 .weather-card .weather-range {
   background: color-mix(in srgb, currentColor calc(.21 * var(--weather-opacity)), transparent);

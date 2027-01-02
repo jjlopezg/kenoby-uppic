@@ -513,10 +513,14 @@
           </form>
         </fieldset>
       </section>
-      <section class="settings-section" id="shortcut-settings" hidden>
-        <form id="shortcut-form" class="camera-settings">
-          <label for="shortcut-select">Acceso rápido</label>
-          <select id="shortcut-select"></select>
+      <section class="settings-section" id="shortcut-settings" aria-label="Accesos rápidos" hidden>
+        <div id="shortcut-overview">
+          <div class="field-row"><button type="button" id="add-managed-shortcut">Añadir acceso</button></div>
+          <ul id="managed-shortcuts" class="device-list" role="list"></ul>
+          <p id="shortcut-empty" hidden>Aún no hay accesos rápidos.</p>
+        </div>
+        <form id="shortcut-form" class="camera-settings" aria-labelledby="shortcut-editor-title" hidden>
+          <h2 id="shortcut-editor-title" tabindex="-1">Añadir acceso</h2>
           <label for="shortcut-name">Nombre</label>
           <input id="shortcut-name" required maxlength="45" autocomplete="off">
           <label for="shortcut-type">Destino</label>
@@ -528,6 +532,13 @@
           <div id="shortcut-upic" class="camera-settings">
             <label for="shortcut-app">Aplicación</label>
             <select id="shortcut-app"></select>
+            <div id="shortcut-youtube-options" class="camera-settings" hidden>
+              <label for="shortcut-youtube-mode">Cómo abrir YouTube</label>
+              <select id="shortcut-youtube-mode">
+                <option value="web">Abrir en la web</option>
+                <option value="panel">Abrir en Upic</option>
+              </select>
+            </div>
           </div>
           <div id="shortcut-web" class="camera-settings" hidden>
             <label for="shortcut-url">Dirección web</label>

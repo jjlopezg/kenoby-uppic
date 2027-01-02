@@ -222,6 +222,12 @@ test("Activa el tiempo desde Reloj, conserva sus espacios y muestra los cinco dÃ
   assert.equal(opaque.inset, "0px");
   await page.evaluate(() => document.documentElement.style.setProperty("--card-transparency", "60%"));
   assert.equal((await backdrop()).opacity, "0.4");
+  assert.match(await weather.evaluate(tile => getComputedStyle(tile, "::after").boxShadow), /inset/);
+  const dayStyles = await weather.locator(".weather-day").evaluateAll(days => days.map(day => {
+    const { boxShadow, backgroundColor } = getComputedStyle(day);
+    return { boxShadow, backgroundColor };
+  }));
+  assert.ok(dayStyles.every(style => style.boxShadow === "none" && style.backgroundColor === dayStyles[0].backgroundColor));
   assert.equal(await weather.locator("button").evaluate(el => getComputedStyle(el).opacity), "1");
   assert.match(await page.locator("#home-menu").evaluate(el => getComputedStyle(el).backgroundColor), /\/ 0\.4\)$/);
   assert.equal(await weather.locator(".weather-now strong").textContent(), "22Â°");
