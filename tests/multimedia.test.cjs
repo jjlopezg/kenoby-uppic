@@ -238,16 +238,59 @@ test("Multimedia táctil en modo demo", { timeout: 45000 }, async t => {
     await page.locator("audio").evaluate(el => { el.currentTime = el.duration - 0.1; });
     await page.waitForFunction(() => document.getElementById("media-track").textContent === "Dos.wav");
     await page.tap("#media-return");
-    await page.tap(".panel .volume-open");
+    const speaker = page.locator("#voice-indicator + #volume-indicator");
+    await speaker.tap();
+    assert.equal(await page.locator("#volume[open]").count(), 1);
     await page.waitForSelector("#volume-slider:enabled");
     await page.fill("#volume-slider", "35");
     await page.tap("#volume-mute");
     assert.equal(await page.locator("audio").evaluate(el => el.volume), 0.35);
     assert.equal(await page.locator("audio").evaluate(el => el.muted), true);
+    assert.equal(await speaker.locator("use").getAttribute("href"), "#icon-volume-muted");
+    await page.getByRole("button", { name: "Quitar silencio", exact: true }).tap();
+    assert.equal(await page.locator("audio").evaluate(el => el.muted), false);
+    assert.equal(await speaker.locator("use").getAttribute("href"), "#icon-volume");
     await page.keyboard.press("Escape");
     await page.tap("#open-media");
     await page.tap("#media-stop");
     assert.equal(await page.getAttribute("audio", "src"), null);
+  });
+
+  await t.test("La barra reduce sus botones hasta mostrar solo los iconos", async () => {
+    const dock = page.locator("#dock-shortcuts");
+    const youtube = dock.getByRole("button", { name: "YouTube", exact: true });
+    const label = youtube.locator(".dock-button-label");
+    const original = await youtube.boundingBox();
+    assert.equal(await label.isVisible(), true);
+
+    await page.evaluate(() => {
+      const key = "kenoby-uppic-layout-v1";
+      const layout = JSON.parse(localStorage.getItem(key));
+      layout.shortcuts.push(...Array.from({ length: 3 }, (_, index) => ({
+        id: "dock-test-" + index, label: "Acceso de prueba " + index, app: "radio", inDock: true,
+      })));
+      layout.sceneItems.push({ id: "dock-scene", label: "Cine", inDock: true, steps: [] });
+      localStorage.setItem(key, JSON.stringify(layout));
+    });
+    await page.reload();
+    const smaller = await youtube.boundingBox();
+    assert.ok(smaller.width < original.width);
+    assert.equal(await label.isVisible(), true);
+    assert.equal(await label.evaluate(el => getComputedStyle(el.parentElement).flexDirection), "column");
+
+    await page.setViewportSize({ width: 360, height: 640 });
+    assert.equal(await label.isVisible(), false);
+    assert.equal(await youtube.locator("svg").isVisible(), true);
+    assert.ok((await youtube.boundingBox()).width >= 44);
+    assert.equal(await youtube.getAttribute("title"), "YouTube");
+    assert.ok(await dock.evaluate(el => el.scrollWidth > el.clientWidth));
+    const scene = dock.getByRole("button", { name: /Activar escena Cine/ });
+    assert.equal(await scene.locator(".dock-button-label").isVisible(), false);
+    await dock.getByRole("button", { name: "Acceso de prueba 2", exact: true }).scrollIntoViewIfNeeded();
+    assert.ok(await dock.evaluate(el => el.scrollLeft > 0));
+    await youtube.tap();
+    await page.locator("#media[open]").waitFor();
+    await page.tap("#media-close");
   });
   assert.deepEqual(errors, []);
 });

@@ -9,6 +9,16 @@ const path = require("node:path");
 const { chromium } = require("playwright");
 const Upic = require("../upic.js");
 
+async function fetchPanelRoute(route) {
+  try {
+    return await route.fetch();
+  } catch (error) {
+    if (!/\b(?:ECONNREFUSED|ECONNRESET)\b/.test(error.message)) throw error;
+    await route.abort().catch(() => {});
+    return null;
+  }
+}
+
 test("El reloj conserva alarmas, agenda citas y avisa de recordatorios guardados", { timeout: 25000 }, async t => {
   const config = path.join(tmpdir(), `upic-clock-browser-${process.pid}.json`);
   const server = spawn(process.env.PYTHON || "python",
@@ -27,10 +37,13 @@ test("El reloj conserva alarmas, agenda citas y avisa de recordatorios guardados
   await page.clock.install({ time: new Date(2030, 0, 10, 9, 0) });
   await page.goto(base);
   await page.tap("#open-clock");
+  await page.getByRole("button", { name: "Alarmas", exact: true, pressed: true }).waitFor();
+  await page.tap("#new-alarm");
   await page.fill("#alarm-time", "09:01");
   await page.fill("#alarm-label", "Abrir taller");
   await page.getByRole("button", { name: "Añadir alarma", exact: true }).tap();
   await page.locator("#alarm-list").getByText("Abrir taller").waitFor();
+  assert.equal(await page.locator("#next-alarm-time").textContent(), "09:01");
   await page.getByRole("button", { name: "Calendario", exact: true }).tap();
   await page.fill("#calendar-event-title", "Visita");
   await page.fill("#calendar-event-time", "12:30");
@@ -61,6 +74,152 @@ test("El reloj conserva alarmas, agenda citas y avisa de recordatorios guardados
   await page.getByRole("button", { name: "Silenciar", exact: true }).tap();
   await page.locator("#reminder-list").getByText(/Avisado/).waitFor();
   assert.equal(await page.locator("#alarm-alert").isVisible(), false);
+});
+
+test("Cada espacio muestra hasta 15 tarjetas compactas en pantalla ancha y 8 en estrecha", { timeout: 20000 }, async t => {
+  const config = path.join(tmpdir(), `upic-grid-browser-${process.pid}.json`);
+  const server = spawn(process.env.PYTHON || "python",
+    ["-B", "panel.py", "--demo", "--config", config, "--port", "0"],
+    { cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => server.kill());
+  const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1100, height: 565 }, hasTouch: true });
+  await page.addInitScript(() => {
+    const cards = ["luz-salon", "weather", "camera:entrada", "enchufe-mesa", "luz-taller", "enchufe-impresora",
+      "luz-oficina", "app:multimedia", "app:youtube", "app:spotify", "app:amazon", "app:radio",
+      "enchufe-monitor", "scene:cine", "scene:salir", "app:local"];
+    localStorage.setItem("kenoby-uppic-layout-v1", JSON.stringify({
+      current: "casa", spaces: [{ id: "casa", label: "Casa", cards }],
+      weather: { enabled: true, place: { name: "Jaén", latitude: 37.77, longitude: -3.79 } },
+      sceneItems: [{ id: "scene:cine", label: "Cine" }, { id: "scene:salir", label: "Salir" }],
+    }));
+  });
+  await page.goto(base);
+  const cards = page.locator("#cards .card");
+  await cards.nth(14).waitFor();
+  assert.equal(await cards.count(), 15);
+  const grid = page.locator("#cards[data-condensed]");
+  assert.equal(await grid.evaluate(el => el.style.getPropertyValue("--columns")), "3");
+  assert.equal(await grid.evaluate(el => el.style.getPropertyValue("--rows")), "5");
+  assert.equal(await cards.first().evaluate(el => getComputedStyle(el).flexDirection), "row");
+  assert.equal(await cards.first().getByRole("switch").isVisible(), true);
+  const camera = page.locator("#cards .camera-card");
+  assert.equal(await camera.getByRole("button", { name: /Ver directo/ }).locator(".card-action-icon").isVisible(), true);
+  assert.equal(await camera.locator(".camera-preview-toggle").isVisible(), false);
+  const weather = page.locator("#cards .weather-card");
+  await weather.locator(".weather-now").getByText("22°").waitFor();
+  assert.equal(await weather.locator(".weather-days").isVisible(), false);
+  await weather.getByRole("button").tap();
+  assert.equal(await page.locator("#weather-detail-days .weather-day").count(), 5);
+  await page.getByRole("button", { name: "Cerrar previsión" }).tap();
+  await page.getByRole("button", { name: "Página 2 de 2" }).tap();
+  assert.equal(await cards.count(), 1);
+  await cards.first().getByText("Local y USB").waitFor();
+  await page.getByRole("button", { name: "Página 1 de 2" }).tap();
+
+  await page.setViewportSize({ width: 390, height: 400 });
+  await page.waitForFunction(() => document.querySelectorAll("#cards .card").length === 8);
+  assert.ok(await grid.evaluate(el => el.scrollHeight > el.clientHeight));
+  await cards.nth(7).scrollIntoViewIfNeeded();
+  assert.ok(await grid.evaluate(el => el.scrollTop > 0));
+  await page.getByRole("button", { name: "Página 2 de 2" }).tap();
+  assert.equal(await cards.count(), 8);
+  assert.equal(await grid.evaluate(el => el.scrollTop), 0);
+  await cards.first().getByText("YouTube").waitFor();
+});
+
+test("Recupera todos los espacios locales y su orden al volver a una sola lista", { timeout: 20000 }, async t => {
+  const config = path.join(tmpdir(), `upic-space-migration-${process.pid}.json`);
+  const server = spawn(process.env.PYTHON || "python",
+    ["-B", "panel.py", "--demo", "--config", config, "--port", "0"],
+    { cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => server.kill());
+  const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+  page.setDefaultTimeout(5000);
+  await page.addInitScript(() => {
+    const key = "kenoby-uppic-layout-v1";
+    if (localStorage.getItem(key)) return;
+    const office = { id: "office", label: "Mi oficina", cards: ["enchufe-mesa", "luz-salon"] };
+    const garage = { id: "garage", label: "Garaje", cards: ["enchufe-impresora"] };
+    localStorage.setItem(key, JSON.stringify({
+      current: "garage", spaces: [garage],
+      homes: [
+        { id: "local-home", spaces: [office] },
+        { id: "field", spaces: [garage] },
+        { id: "remote", port: 8081, peer: "simulated" },
+      ],
+    }));
+    localStorage.setItem("upic-home-read-remote", "{}");
+  });
+  await page.goto(base);
+  const tabs = page.locator("#spaces");
+  await tabs.getByRole("button", { name: "Garaje", exact: true, pressed: true }).waitFor();
+  await page.locator("#cards").getByText("Enchufe · Impresora", { exact: true }).waitFor();
+  assert.deepEqual(await tabs.getByRole("button").allTextContents(), ["Mi oficina", "Garaje"]);
+  await tabs.getByRole("button", { name: "Mi oficina", exact: true }).tap();
+  await page.reload();
+  await page.locator("#cards .card-title").nth(1).waitFor();
+  assert.deepEqual(await page.locator("#cards .card-title").allTextContents(), ["Enchufe · Mesa", "Luz Yeelight · Salón"]);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("kenoby-uppic-layout-v1")).homes), undefined);
+  assert.equal(await page.evaluate(() => localStorage.getItem("upic-home-read-remote")), null);
+  assert.equal((await page.request.get(base + "/api/homes/local")).status(), 404);
+});
+
+test("Crea, prueba y edita una escena visual con brillo y dos espacios", { timeout: 25000 }, async t => {
+  const config = path.join(tmpdir(), `upic-scenes-demo-${process.pid}.json`);
+  const server = spawn(process.env.PYTHON || "python",
+    ["-B", "panel.py", "--demo", "--config", config, "--port", "0"],
+    { cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => server.kill());
+  const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+  page.setDefaultTimeout(5000);
+  const openScenes = async () => {
+    await page.tap("#home-menu");
+    await page.tap("#open-settings");
+    await page.getByRole("button", { name: "Escenas", exact: true }).tap();
+  };
+  await page.goto(base);
+  await page.locator("#spaces").getByRole("button", { name: "Taller", exact: true }).waitFor();
+  await openScenes();
+  await page.getByRole("button", { name: "Nueva escena" }).tap();
+  await page.fill("#scene-name", "Cine");
+  await page.locator("#scene-icon-options").getByText("Cine", { exact: true }).tap();
+  await page.selectOption("#scene-device", "luz-salon");
+  await page.getByRole("button", { name: "Añadir equipo" }).tap();
+  await page.getByRole("button", { name: "Ajustes de luz" }).tap();
+  await page.getByRole("checkbox", { name: "Ajustar brillo" }).check();
+  await page.getByRole("slider", { name: "Brillo de la escena" }).fill("35");
+  await page.selectOption("#scene-device", "enchufe-mesa");
+  await page.getByRole("button", { name: "Añadir equipo" }).tap();
+  await page.getByRole("button", { name: "Apagar Enchufe · Mesa", exact: true }).tap();
+  await page.locator("#scene-spaces").getByRole("checkbox", { name: "Taller", exact: true }).check();
+  await page.check("#scene-in-dock");
+  await page.getByRole("button", { name: "Guardar escena" }).tap();
+  const preview = page.locator("#scene-list .scene-preview");
+  await preview.getByText("Encender · 35 %", { exact: true }).waitFor();
+  await preview.getByText("Apagar", { exact: true }).waitFor();
+  assert.equal(await preview.locator(".scene-badge use").getAttribute("href"), "#icon-film");
+  const applied = page.waitForRequest(item => item.url().endsWith("/api/light") && item.method() === "POST");
+  await preview.getByRole("button", { name: "Probar escena Cine" }).tap();
+  assert.equal((await applied).postDataJSON().value, 35);
+  await page.getByText("Escena «Cine» activada.", { exact: true }).waitFor();
+
+  await page.reload();
+  await openScenes();
+  await preview.getByRole("button", { name: "Editar escena Cine" }).tap();
+  assert.equal(await page.locator("#scene-spaces").getByRole("checkbox", { name: "Taller", exact: true }).isChecked(), true);
+  assert.equal(await page.isChecked("#scene-in-dock"), true);
+  assert.equal(await page.getByRole("radio", { name: "Cine", exact: true }).isChecked(), true);
+  await page.getByRole("button", { name: "Volver a Escenas" }).tap();
+  await preview.getByText("Encender · 35 %", { exact: true }).waitFor();
 });
 
 test("El monitor de recursos muestra las cuatro tarjetas, componentes y lecturas actualizadas", { timeout: 20000 }, async t => {
@@ -197,32 +356,34 @@ test("Activa el tiempo desde Reloj, conserva sus espacios y muestra los cinco d�
   const weather = page.locator("#cards .weather-card");
   assert.equal(await weather.count(), 0);
   await page.tap("#open-clock");
-  await page.tap("#show-weather");
+  await page.getByRole("button", { name: "Tiempo", exact: true }).tap();
   await page.fill("#weather-query", "Valencia");
   await page.locator("#weather-search").getByRole("button", { name: "Buscar" }).tap();
   await page.locator("#weather-places option", { hasText: "Valencia" }).waitFor({ state: "attached" });
-  await page.getByLabel("Casa", { exact: true }).uncheck();
-  await page.getByLabel("Oficina", { exact: true }).check();
+  const weatherSpaces = page.locator("#weather-spaces");
+  await weatherSpaces.getByRole("checkbox", { name: "Casa", exact: true }).uncheck();
+  await weatherSpaces.getByRole("checkbox", { name: "Oficina", exact: true }).check();
   await page.tap("#save-weather");
   await page.getByText("Tarjeta guardada.").waitFor();
   await page.getByRole("button", { name: "Cerrar reloj" }).tap();
   assert.equal(await weather.count(), 0);
   await page.getByRole("button", { name: "Oficina", exact: true }).tap();
   await weather.getByText("Demo · 5 días").waitFor();
-  assert.equal(await weather.locator(".card-title").textContent(), "Tiempo en Valencia");
+  assert.equal(await weather.locator(".card-title").textContent(), "Valencia");
   assert.equal(await weather.locator(".weather-day").count(), 5);
-  assert.equal(await weather.getAttribute("data-sky"), "clear");
-  const backdrop = () => weather.evaluate(tile => {
-    const style = getComputedStyle(tile, "::before");
-    return { image: style.backgroundImage, opacity: style.opacity, inset: style.inset };
-  });
-  const opaque = await backdrop();
-  assert.match(opaque.image, /^radial-gradient/);
-  assert.equal(opaque.opacity, "1");
-  assert.equal(opaque.inset, "0px");
+  await page.locator('#cards .light-card[data-on="true"]').waitFor();
+  const surfaces = () => page.locator("#cards .card").evaluateAll(cards => cards.map(card => {
+    const { backgroundColor, backgroundImage, boxShadow, borderRadius } = getComputedStyle(card);
+    return { backgroundColor, backgroundImage, boxShadow, borderRadius };
+  }));
+  const opaque = await surfaces();
+  assert.equal(opaque.length, 3);
+  assert.ok(opaque.every(surface => surface.backgroundImage === "none"));
+  assert.ok(opaque.every(surface => JSON.stringify(surface) === JSON.stringify(opaque[0])));
   await page.evaluate(() => document.documentElement.style.setProperty("--card-transparency", "60%"));
-  assert.equal((await backdrop()).opacity, "0.4");
-  assert.match(await weather.evaluate(tile => getComputedStyle(tile, "::after").boxShadow), /inset/);
+  const translucent = await surfaces();
+  assert.ok(translucent.every(surface => JSON.stringify(surface) === JSON.stringify(translucent[0])));
+  assert.match(translucent[0].backgroundColor, /\/ 0\.4\)$/);
   const dayStyles = await weather.locator(".weather-day").evaluateAll(days => days.map(day => {
     const { boxShadow, backgroundColor } = getComputedStyle(day);
     return { boxShadow, backgroundColor };
@@ -245,7 +406,7 @@ test("Activa el tiempo desde Reloj, conserva sus espacios y muestra los cinco d�
   await page.setViewportSize({ width: 800, height: 480 });
   await weather.getByRole("button").tap();
   await page.getByText("Datos de demostración.", { exact: false }).waitFor();
-  assert.equal(await page.locator("#weather-title").textContent(), "Tiempo en Valencia");
+  assert.equal(await page.locator("#weather-title").textContent(), "Valencia");
   assert.equal(await page.locator("#weather-current").textContent(), "22° · Despejado · Humedad 48 % · Viento 11 km/h");
   assert.equal(await page.locator("#weather-current use").getAttribute("href"), "#icon-sun");
   assert.equal(await page.locator("#weather-detail-days .weather-day").count(), 5);
@@ -443,7 +604,9 @@ test("La cabecera guarda sus lecturas por separado de las tarjetas de los espaci
   const server = spawn(process.env.PYTHON || "python", ["-B", "panel.py", "--config", config, "--port", "0"],
     { cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
   let browser;
+  let page;
   t.after(async () => {
+    await page?.unrouteAll({ behavior: "wait" });
     await browser?.close();
     const closed = once(server, "close");
     if (server.kill()) await closed;
@@ -454,9 +617,10 @@ test("La cabecera guarda sus lecturas por separado de las tarjetas de los espaci
   });
   const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
   browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
-  const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+  page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
   await page.route("**/api/panel", async route => {
-    const response = await route.fetch();
+    const response = await fetchPanelRoute(route);
+    if (!response) return;
     const json = await response.json();
     json.devices.push({ id: "sensor-ble", label: "Sensor del taller", kind: "sensor",
       cardType: { icon: "bluetooth", view: "sensor" } });
@@ -594,14 +758,21 @@ test("Conserva el foco al actualizar una tarjeta y permite probar una cámara en
     const server = spawn(process.env.PYTHON || "python",
       ["-B", "panel.py", "--config", config, "--demo", "--port", "0"],
       { cwd: path.join(__dirname, ".."), windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
-    t.after(() => server.kill());
+    let browser;
+    let page;
+    t.after(async () => {
+      await page?.unrouteAll({ behavior: "wait" });
+      await browser?.close();
+      const closed = once(server, "close");
+      if (server.kill()) await closed;
+    });
     const base = String((await once(server.stdout, "data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
-    const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
-    t.after(() => browser.close());
-    const page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
+    browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome" });
+    page = await browser.newPage({ viewport: { width: 800, height: 480 }, hasTouch: true });
     let updated = false;
     await page.route("**/api/panel", async route => {
-      const response = await route.fetch();
+      const response = await fetchPanelRoute(route);
+      if (!response) return;
       const json = await response.json();
       json.devices.find(item => item.id === "luz-salon").on = updated;
       await route.fulfill({ response, json });

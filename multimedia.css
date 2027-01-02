@@ -1,16 +1,16 @@
-.media-open, .volume-open, #media button {
+.media-open, .dialog-heading .volume-open, #media button {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   min-height: 42px; padding: 8px 13px; border-radius: 10px;
   background: #1b2c43; font-size: 15px; font-weight: 640;
 }
-.volume-open { flex: none; width: 44px; padding: 0; color: #b6d6f9; }
+.dialog-heading .volume-open { flex: none; width: 44px; padding: 0; color: #b6d6f9; margin-left: auto; }
 .media-open { color: #a4daff; background: #133351; }
 .media-open.media-active { background: #12443e; color: #92f1cf; }
 .media-open.media-active::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.dialog-heading .volume-open { margin-left: auto; }
 #volume { width: min(440px, 96vw); }
-#volume-slider { min-width: 40px; padding: 0; }
+#volume-slider { min-width: 40px; min-height: 36px; padding: 0; }
 #volume-level { min-width: 48px; font-size: 15px; text-align: right; }
+#volume-mute { margin-top: 6px; }
 
 #media {
   --accent: #6acbff;

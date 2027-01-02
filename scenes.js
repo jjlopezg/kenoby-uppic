@@ -3,11 +3,11 @@
 const runningScenes = new Set();
 const sceneDeviceKinds = ["light", "plug", "switch", "device"];
 const sceneEditor = $("scene-form");
-const sceneSelector = $("scene-select");
 const sceneDevice = $("scene-device");
-const scenePlacement = $("scene-space");
 const sceneMessage = $("scene-message");
 let sceneDraft = [];
+let editingSceneId;
+let scenePlacement = new Map();
 
 for (const scene of sceneItems) catalog.set(scene.id, { ...scene, kind: "scene" });
 
@@ -26,10 +26,78 @@ function sceneVoiceHeader() {
 function renderSceneCard(tile, scene) {
   const activate = button(runningScenes.has(scene.id) ? "Aplicando…" : "Activar",
     () => applyScene(scene), "card-open");
-  activate.setAttribute("aria-label", "Activar escena " + scene.label);
+  setCardAction(activate, "Activar escena " + scene.label);
   activate.disabled = runningScenes.has(scene.id);
-  tile.append(icon("star", "device-icon"), node("div", "card-title", scene.label), activate);
+  tile.classList.add("scene-card");
+  tile.append(icon(sceneGlyph(scene), "device-icon"), node("div", "card-title", scene.label),
+    node("span", "scene-card-summary", sceneDeviceCount(scene.actions?.length ?? 0)), activate);
   return tile;
+}
+
+function sceneDeviceCount(count) {
+  return count === 1 ? "1 equipo" : `${count} equipos`;
+}
+
+function sceneActionSummary(action) {
+  if (!action.on) return "Apagar";
+  const { brightness, temperature, color, effect } = action.settings ?? {};
+  return ["Encender", Number.isFinite(brightness) && `${brightness} %`,
+    Number.isFinite(temperature) && `${temperature} K`, typeof color === "string" && color.toUpperCase(),
+    effect].filter(Boolean).join(" · ");
+}
+
+function sceneDeviceGlyph(card) {
+  return card?.kind === "switch" ? "power" : card?.kind ?? "device";
+}
+
+function showSceneList(message = "", focusId) {
+  editingSceneId = undefined;
+  sceneEditor.hidden = true;
+  $("scene-overview").hidden = false;
+  $("scene-empty").hidden = sceneItems.length > 0;
+  sceneMessage.textContent = message;
+  setSettingsBack();
+  let focus = $("scene-new");
+  $("scene-list").replaceChildren(...sceneItems.map(scene => {
+    const actions = scene.actions ?? [];
+    const item = node("li", "scene-preview");
+    const heading = node("div", "scene-preview-heading");
+    const badge = node("span", "device-row-icon scene-badge");
+    badge.append(icon(sceneGlyph(scene)));
+    const info = node("div", "device-row-info");
+    const locations = (spaces ?? []).filter(space => space.cards.includes(scene.id)).map(space => space.label);
+    if (scene.inDock) locations.push("Barra inferior");
+    if (scene.byVoice) locations.push("Voz");
+    info.append(node("strong", "", scene.label), node("small", "", locations.join(" · ") || sceneDeviceCount(actions.length)));
+    heading.append(badge, info);
+
+    const preview = node("ul", "scene-preview-actions");
+    for (const action of actions.slice(0, 3)) {
+      const card = catalog.get(action.id);
+      const row = node("li", "scene-preview-action");
+      row.dataset.power = action.on ? "on" : "off";
+      row.append(icon(sceneDeviceGlyph(card)), node("span", "", card?.label ?? "Equipo no disponible"),
+        node("strong", "", sceneActionSummary(action)));
+      preview.append(row);
+    }
+    if (actions.length > 3) preview.append(node("li", "clock-hint", `+${actions.length - 3} más`));
+
+    const controls = node("div", "scene-preview-controls");
+    const run = button("Probar", () => applyScene(scene, message => {
+      if (!$("scene-overview").hidden && settingsSection === "scene-settings") sceneMessage.textContent = message;
+      else notify(message);
+    }));
+    run.dataset.sceneRun = scene.id;
+    run.setAttribute("aria-label", "Probar escena " + scene.label);
+    run.disabled = runningScenes.has(scene.id) || !actions.length;
+    const edit = button("Editar", () => editScene(scene), "quiet");
+    edit.setAttribute("aria-label", "Editar escena " + scene.label);
+    if (scene.id === focusId) focus = edit;
+    controls.append(run, edit);
+    item.append(heading, preview, controls);
+    return item;
+  }));
+  focus.focus();
 }
 
 function refreshSceneChoices() {
@@ -42,47 +110,73 @@ function refreshSceneChoices() {
     ...available.map(card => new Option(card.label, card.id)));
   if (available.some(card => card.id === selected)) sceneDevice.value = selected;
   $("scene-add-device").disabled = !sceneDevice.value;
+  $("scene-actions-empty").hidden = sceneDraft.length > 0;
 }
 
-function renderSceneSettings(id = sceneSelector.value) {
-  const scene = sceneItems.find(item => item.id === id);
-  sceneSelector.replaceChildren(new Option("Nueva escena", ""),
-    ...sceneItems.map(item => new Option(item.label, item.id)));
-  sceneSelector.value = scene?.id ?? "";
+function editScene(scene) {
+  editingSceneId = scene?.id;
+  sceneEditor.hidden = false;
+  $("scene-overview").hidden = true;
+  $("scene-editor-title").textContent = scene ? "Editar escena" : "Nueva escena";
+  setSettingsBack("Volver a Escenas", () => showSceneList("", scene?.id));
   $("scene-name").value = scene?.label ?? "";
+  sceneEditor.elements["scene-icon"].value = sceneGlyph(scene);
   $("scene-in-dock").checked = Boolean(scene?.inDock);
   $("scene-by-voice").checked = Boolean(scene?.byVoice);
   updateSceneVoiceExample();
   sceneDraft = (scene?.actions ?? []).map(action => ({ ...action, settings: { ...action.settings } }));
-  scenePlacement.replaceChildren(new Option("Colocar después", ""),
-    ...(spaces ?? []).map(space => new Option(space.label, space.id)));
-  scenePlacement.value = current ?? "";
-  scenePlacement.hidden = $("scene-space-label").hidden = Boolean(scene);
+  $("scene-spaces").replaceChildren();
+  scenePlacement = cardPlacementInputs($("scene-spaces"), scene?.id);
+  const defaultSpace = !scene && scenePlacement.get(activeSpace());
+  if (defaultSpace) defaultSpace.checked = true;
   $("scene-delete").hidden = !scene;
   sceneMessage.textContent = "";
+  sceneDevice.value = "";
   refreshSceneChoices();
   $("scene-actions").replaceChildren(...sceneDraft.map(sceneActionRow));
+  $("scene-editor-title").focus();
 }
 
 function sceneActionRow(action) {
   const card = catalog.get(action.id);
   const row = node("fieldset", "scene-action");
-  row.append(node("legend", "", card?.label ?? "Equipo no disponible"));
+  const label = card?.label ?? "Equipo no disponible";
+  row.append(node("legend", "", label));
+  const heading = node("div", "scene-action-heading");
+  const summary = node("span", "scene-action-summary");
+  heading.append(icon(sceneDeviceGlyph(card)), summary);
+  row.append(heading);
   const tools = node("div", "field-row");
-  const power = node("select");
-  power.setAttribute("aria-label", "Estado de " + (card?.label ?? "este equipo"));
-  power.append(new Option("Encender", "on"), new Option("Apagar", "off"));
-  power.value = action.on ? "on" : "off";
-  tools.append(power, button("Quitar de la escena", () => {
+  const power = node("div", "scene-power-options");
+  power.setAttribute("role", "group");
+  power.setAttribute("aria-label", "Acción de " + label);
+  const settings = node("div", "scene-form");
+  const powerButtons = [true, false].map(on => {
+    const text = on ? "Encender" : "Apagar";
+    const control = button(text, () => {
+      action.on = on;
+      update();
+    }, "quiet");
+    control.dataset.power = String(on);
+    control.setAttribute("aria-label", text + " " + label);
+    return control;
+  });
+  function update() {
+    updateText(summary, sceneActionSummary(action));
+    for (const control of powerButtons) control.setAttribute("aria-pressed", String(control.dataset.power === String(action.on)));
+    settings.hidden = !action.on;
+  }
+  power.append(...powerButtons);
+  tools.append(power, button("Quitar", () => {
     sceneDraft = sceneDraft.filter(item => item !== action);
     row.remove();
     refreshSceneChoices();
-    (sceneDevice.disabled ? $("scene-name") : sceneDevice).focus();
+    sceneDevice.focus();
   }, "quiet"));
   row.append(tools);
   if (card?.kind === "light") {
-    const settings = node("div", "scene-form");
     const status = node("output");
+    status.setAttribute("role", "status");
     const configure = button("Ajustes de luz", async () => {
       configure.disabled = true;
       status.textContent = "Consultando la bombilla…";
@@ -102,12 +196,12 @@ function sceneActionRow(action) {
         configure.disabled = false;
       }
     }, "quiet");
-    settings.hidden = !action.on;
-    power.addEventListener("change", () => { settings.hidden = power.value === "off"; });
     settings.append(configure, status);
+    settings.addEventListener("input", update);
+    settings.addEventListener("change", update);
     row.append(settings);
   }
-  power.addEventListener("change", () => { action.on = power.value === "on"; });
+  update();
   return row;
 }
 
@@ -115,16 +209,36 @@ function sceneLightSettings(action, controls) {
   const fields = node("div", "scene-form");
   const prefix = "scene-" + action.id;
   if (controls.brightness) {
-    const { control } = appendIntegrationField(fields, { id: "brightness", label: "Brillo (%)", type: "number",
-      placeholder: "Conservar" }, prefix, action.settings.brightness ?? "");
-    control.required = false;
+    const row = node("div", "scene-brightness");
+    const enable = node("input");
+    enable.type = "checkbox";
+    enable.id = prefix + "-set-brightness";
+    enable.checked = Number.isFinite(action.settings.brightness);
+    const label = node("label", "option");
+    label.append(enable, " Ajustar brillo");
+    const control = node("input");
+    control.type = "range";
+    control.setAttribute("aria-label", "Brillo de la escena");
     control.min = controls.brightness.min;
     control.max = controls.brightness.max;
     control.step = controls.brightness.step;
-    control.addEventListener("input", () => {
-      if (control.value) action.settings.brightness = Number(control.value);
+    control.value = action.settings.brightness ?? controls.brightness.value ?? controls.brightness.max;
+    control.disabled = !enable.checked;
+    const percent = node("output");
+    const render = () => {
+      control.disabled = !enable.checked;
+      percent.textContent = enable.checked ? control.value + " %" : "Conservar";
+    };
+    const save = () => {
+      if (enable.checked) action.settings.brightness = control.valueAsNumber;
       else delete action.settings.brightness;
-    });
+      render();
+    };
+    enable.addEventListener("change", save);
+    control.addEventListener("input", save);
+    render();
+    row.append(label, percent, control);
+    fields.append(row);
   }
   const labels = { temperature: "Temperatura de color", color: "Color", effect: "Efecto" };
   const modes = Object.keys(labels).filter(key => controls[key]);
@@ -166,7 +280,17 @@ function sceneLightSettings(action, controls) {
   return fields;
 }
 
-sceneSelector.addEventListener("change", () => renderSceneSettings());
+$("scene-icon-options").replaceChildren(...[...sceneGlyphs].map(([glyph, label]) => {
+  const item = node("label", "scene-icon-choice");
+  const control = node("input");
+  control.type = "radio";
+  control.name = "scene-icon";
+  control.value = glyph;
+  control.className = "sr-only";
+  item.append(control, icon(glyph), node("span", "", label));
+  return item;
+}));
+$("scene-new").addEventListener("click", () => editScene());
 $("scene-name").addEventListener("input", updateSceneVoiceExample);
 $("scene-by-voice").addEventListener("change", updateSceneVoiceExample);
 sceneDevice.addEventListener("change", () => { $("scene-add-device").disabled = !sceneDevice.value; });
@@ -186,7 +310,7 @@ sceneEditor.addEventListener("submit", event => {
     sceneMessage.textContent = label ? "Añade al menos un equipo a la escena." : "Indica un nombre para la escena.";
     return;
   }
-  const id = sceneSelector.value || `scene:${crypto.randomUUID()}`;
+  const id = editingSceneId || `scene:${crypto.randomUUID()}`;
   const byVoice = $("scene-by-voice").checked;
   const collator = new Intl.Collator("es", { sensitivity: "base" });
   if (byVoice && sceneItems.some(item => item.id !== id && item.byVoice && collator.compare(item.label, label) === 0)) {
@@ -195,26 +319,20 @@ sceneEditor.addEventListener("submit", event => {
     return;
   }
   const scene = {
-    id, label, inDock: $("scene-in-dock").checked, byVoice,
+    id, label, icon: sceneEditor.elements["scene-icon"].value, inDock: $("scene-in-dock").checked, byVoice,
     actions: sceneDraft.map(action => ({ ...action, settings: action.on ? { ...action.settings } : {} })),
   };
-  if (sceneSelector.value) {
-    sceneItems = sceneItems.map(item => item.id === id ? scene : item);
-  } else {
-    sceneItems.push(scene);
-    const space = spaces?.find(item => item.id === scenePlacement.value);
-    if (space) space.cards.push(id);
-  }
+  sceneItems = editingSceneId ? sceneItems.map(item => item.id === id ? scene : item) : [...sceneItems, scene];
+  applyCardPlacement(id, scenePlacement);
   catalog.set(id, { ...scene, kind: "scene" });
   persist();
   renderCards();
   renderShortcuts();
-  renderSceneSettings(id);
-  sceneMessage.textContent = "Escena guardada.";
+  showSceneList("Escena guardada.", id);
 });
 
 $("scene-delete").addEventListener("click", () => {
-  const scene = sceneItems.find(item => item.id === sceneSelector.value);
+  const scene = sceneItems.find(item => item.id === editingSceneId);
   if (!scene || !confirm(`¿Eliminar la escena «${scene.label}» de Upic?`)) return;
   sceneItems = sceneItems.filter(item => item.id !== scene.id);
   catalog.delete(scene.id);
@@ -222,8 +340,7 @@ $("scene-delete").addEventListener("click", () => {
   persist();
   renderCards();
   renderShortcuts();
-  renderSceneSettings("");
-  sceneMessage.textContent = "Escena eliminada.";
+  showSceneList("Escena eliminada.");
 });
 
 async function applyScene(scene, announce = notify) {
@@ -233,7 +350,15 @@ async function applyScene(scene, announce = notify) {
   }
   runningScenes.add(scene.id);
   renderCards();
-  const failures = await Promise.all(scene.actions.map(async action => {
+  const setRunning = running => {
+    for (const control of $("scene-list").querySelectorAll("[data-scene-run]")) {
+      if (control.dataset.sceneRun !== scene.id) continue;
+      control.disabled = running;
+      updateText(control, running ? "Aplicando…" : "Probar");
+    }
+  };
+  setRunning(true);
+  const failures = await Promise.all((scene.actions ?? []).map(async action => {
     const card = catalog.get(action.id);
     if (!card || !sceneDeviceKinds.includes(card.kind)) return "Equipo no disponible";
     if (pending.has(action.id)) return card.label;
@@ -242,7 +367,7 @@ async function applyScene(scene, announce = notify) {
       const state = await request("/api/power", { id: action.id, on: action.on });
       updateDevicePower(action.id, state.on);
       if (action.on && card.kind === "light") {
-        const settings = Object.entries(action.settings).sort(([a], [b]) =>
+        const settings = Object.entries(action.settings ?? {}).sort(([a], [b]) =>
           Number(a === "brightness") - Number(b === "brightness"));
         for (const [setting, value] of settings) {
           const light = await request("/api/light", { id: action.id, setting, value });
@@ -257,6 +382,7 @@ async function applyScene(scene, announce = notify) {
     }
   }));
   runningScenes.delete(scene.id);
+  setRunning(false);
   renderCards();
   const missing = failures.filter(Boolean);
   if (missing.length) reportDiagnostic("scene-incomplete");

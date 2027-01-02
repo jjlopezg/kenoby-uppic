@@ -343,12 +343,18 @@ const multimedia = (() => {
   // Keep the mixer separate from the audio element. Demo never touches the host's volume.
   const slider = $("volume-slider");
   const mute = $("volume-mute");
+  const volumeButtons = document.querySelectorAll(".volume-open");
   let system = false;
   function paintVolume(level, muted) {
     slider.value = level;
     $("volume-level").textContent = level + " %";
     mute.setAttribute("aria-pressed", String(muted));
-    mute.textContent = muted ? "Activar" : "Silenciar";
+    mute.textContent = muted ? "Quitar silencio" : "Silenciar";
+    for (const control of volumeButtons) {
+      control.querySelector(".icon use").setAttribute("href", muted ? "#icon-volume-muted" : "#icon-volume");
+      control.title = muted ? "Altavoz silenciado" : `Volumen al ${level} %`;
+    }
+    $("volume-indicator").dataset.state = muted || level === 0 ? "off" : "normal";
   }
   async function volume(change) {
     slider.disabled = mute.disabled = true;
@@ -379,9 +385,7 @@ const multimedia = (() => {
   audio.addEventListener("volumechange", () => {
     if (!system) paintVolume(Math.round(audio.volume * 100), audio.muted);
   });
-  const cameraHeader = $("camera").querySelector(".dialog-heading");
-  cameraHeader.lastElementChild.before(document.querySelector(".volume-open").cloneNode(true));
-  for (const control of document.querySelectorAll(".volume-open")) {
+  for (const control of volumeButtons) {
     control.addEventListener("click", () => { $("volume").showModal(); volume(); });
   }
   async function voiceVolume({ operation, level }) {

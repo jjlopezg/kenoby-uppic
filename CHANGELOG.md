@@ -1,5 +1,14 @@
 # Historial de versiones
 
+## 0.1.16
+
+- **Escenas.** Vista visual con iconos, acciones por equipo y botones **Probar** y **Editar**. El editor permite ajustar el brillo y el color compatibles y mostrar una escena en varios espacios.
+- **Tarjetas.** Fondo y sombra uniformes. Cuando hay muchas, la cuadrícula usa tarjetas horizontales con el icono, el nombre y la acción principal. Admite hasta 15 por página en pantalla ancha y 8 en estrecha.
+- **Barra inferior.** Los botones ajustan su tamaño según el espacio disponible y pasan a mostrar solo el icono en el tamaño mínimo.
+- **Luces.** Ficha apaisada con brillo grande, temperatura de color, color actual y favoritos según las funciones de la bombilla.
+- **Reloj.** Abre directamente en Alarmas y destaca la próxima. Calendario, Recordatorios y Tiempo siguen en la barra superior.
+- **Volumen.** Altavoz junto al micrófono, con barra de nivel, botón para silenciar e icono de estado.
+
 ## 0.1.15
 
 - **Accesos rápidos.** Ajustes muestra una lista con **Añadir acceso** arriba y **Probar** y **Editar** en cada fila. La ficha permite cambiar el destino, mostrar el acceso en la barra inferior o eliminarlo.

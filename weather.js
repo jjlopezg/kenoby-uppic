@@ -40,14 +40,14 @@ function loadWeatherSettings() {
 }
 
 function weatherCondition(code) {
-  if (code === 0) return ["Despejado", "sun", "clear"];
-  if (code === 1 || code === 2) return ["Nubes y claros", "weather-mixed", "mixed"];
-  if (code === 3) return ["Cubierto", "cloud", "cloudy"];
-  if (code === 45 || code === 48) return ["Niebla", "cloud", "cloudy"];
-  if ([71, 73, 75, 77, 85, 86].includes(code)) return ["Nieve", "weather-snow", "snow"];
-  if ([95, 96, 99].includes(code)) return ["Tormenta", "weather-rain", "storm"];
-  if ([51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82].includes(code)) return ["Lluvia", "weather-rain", "rain"];
-  return ["Sin datos", "cloud", ""];
+  if (code === 0) return ["Despejado", "sun"];
+  if (code === 1 || code === 2) return ["Nubes y claros", "weather-mixed"];
+  if (code === 3) return ["Cubierto", "cloud"];
+  if (code === 45 || code === 48) return ["Niebla", "cloud"];
+  if ([71, 73, 75, 77, 85, 86].includes(code)) return ["Nieve", "weather-snow"];
+  if ([95, 96, 99].includes(code)) return ["Tormenta", "weather-rain"];
+  if ([51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82].includes(code)) return ["Lluvia", "weather-rain"];
+  return ["Sin datos", "cloud"];
 }
 
 function weatherTemperature(value) {
@@ -110,7 +110,7 @@ function renderWeatherCard(tile, card) {
   control.setAttribute("aria-haspopup", "dialog");
   control.setAttribute("aria-label", `Previsión a cinco días en ${card.place.name}`);
   const header = node("span", "weather-card-heading");
-  header.append(node("span", "card-title", `Tiempo en ${card.place.name}`), node("span", "weather-now"));
+  header.append(node("span", "card-title", card.place.name), node("span", "weather-now"));
   control.append(header, node("span", "weather-sky-label"), node("span", "weather-days"),
     node("span", "weather-card-status"));
   tile.append(control);
@@ -122,8 +122,7 @@ function updateWeatherCard(tile) {
   tile.weatherState = weatherState;
   const { forecast, error } = weatherState;
   const current = forecast?.current;
-  const [, glyph, sky] = weatherCondition(current?.code);
-  tile.dataset.sky = sky;
+  const [, glyph] = weatherCondition(current?.code);
   const now = tile.querySelector(".weather-now");
   now.replaceChildren();
   const summary = tile.querySelector(".weather-sky-label");
@@ -145,7 +144,7 @@ function updateWeatherCard(tile) {
 function updateWeatherDetail() {
   if (!$("weather-detail").open) return;
   const { forecast, error } = weatherState;
-  $("weather-title").textContent = `Tiempo en ${weatherSettings.place.name}`;
+  $("weather-title").textContent = weatherSettings.place.name;
   $("weather-detail-days").replaceChildren(...weatherDays(forecast?.days, true));
   const current = forecast?.current;
   const summary = $("weather-current");

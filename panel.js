@@ -24,6 +24,12 @@ const shortcutTargets = {
   web: ["Dirección web", "browser"],
   program: ["Programa local", "device"],
 };
+const sceneGlyphs = new Map([
+  ["star", "Estrella"], ["film", "Cine"], ["moon", "Noche"], ["sun", "Día"], ["home", "Casa"],
+]);
+function sceneGlyph(scene) {
+  return sceneGlyphs.has(scene?.icon) ? scene.icon : "star";
+}
 let saved;
 try { saved = JSON.parse(localStorage.getItem(storageKey)); } catch {}
 let spaces = saved?.spaces;
@@ -182,6 +188,23 @@ function persist() {
   }
 }
 
+function migrateSavedSpaces() {
+  if (!Array.isArray(saved?.homes)) return;
+  const localSpaces = new Map();
+  for (const home of saved.homes) {
+    if (!home?.port && Array.isArray(home?.spaces)) {
+      for (const space of home.spaces) {
+        if (!localSpaces.has(space.id)) localSpaces.set(space.id, space);
+      }
+    }
+    if (home?.id) {
+      try { localStorage.removeItem("upic-home-read-" + home.id); } catch {}
+    }
+  }
+  if (localSpaces.size) spaces = [...localSpaces.values()];
+  persist();
+}
+
 function activeSpace() { return spaces?.find(space => space.id === current); }
 
 function cardPlacementInputs(container, id) {
@@ -207,6 +230,7 @@ function selectSpace(id) {
   stopCameraPreview();
   current = id;
   page = 0;
+  $("cards").scrollTop = 0;
   persist();
   renderSpaces();
   renderCards();
@@ -588,6 +612,12 @@ function showDeviceControls(card) {
   let updateVersion = 0;
   $("device-title").textContent = card.label;
   dialog.dataset.kind = card.kind;
+  const lightIcon = $("light-header-icon");
+  const lightPower = $("light-header-power");
+  const heading = dialog.querySelector(".dialog-heading");
+  lightIcon.hidden = lightPower.hidden = !light;
+  lightPower.replaceChildren();
+  heading.classList.toggle("light-hero", light);
   fields.replaceChildren();
   energy.hidden = true;
   emptyEnergy.hidden = true;
@@ -688,12 +718,14 @@ function showDeviceControls(card) {
 
   function paint() {
     if (!open || !dialog.open || !state) return;
-    const focus = fields.contains(document.activeElement) ? document.activeElement.id : "";
+    const focused = document.activeElement;
+    const focus = fields.contains(focused) || lightPower.contains(focused) ? focused.id : "";
     const advancedWasOpen = fields.querySelector(".light-advanced")?.open;
     const power = button((state.on ? "Apagar " : "Encender ") + noun, () => update(null));
     power.id = card.kind + "-power";
     power.disabled = busy || state.on == null;
-    fields.replaceChildren(power);
+    fields.replaceChildren();
+    if (!light) fields.append(power);
     const primarySettings = ["brightness", "temperature", "color"];
     const settings = Object.entries(state.controls);
     const lightControls = node("div", "light-primary-controls");
@@ -702,17 +734,13 @@ function showDeviceControls(card) {
     advanced.append(node("summary", "", "Más funciones"));
     advanced.open = !!advancedWasOpen;
     if (light) {
-      const hero = node("section", "light-hero");
-      const status = state.on == null ? "Sin conexión" : state.on ? "Encendida" : "Apagada";
-      const orb = node("span", "light-orb");
-      orb.append(icon("light"));
+      lightIcon.style.removeProperty("--lamp-color");
       const tint = state.controls.color?.value;
-      if (state.on && /^#[\da-f]{6}$/i.test(tint ?? "")) orb.style.setProperty("--lamp-color", tint);
+      if (state.on && /^#[\da-f]{6}$/i.test(tint ?? "")) lightIcon.style.setProperty("--lamp-color", tint);
       power.setAttribute("aria-label", power.textContent);
       power.replaceChildren(icon("power"), node("span", "", state.on ? "Apagar" : "Encender"));
-      hero.dataset.on = String(state.on === true);
-      hero.append(orb, node("strong", "", status), power);
-      fields.append(hero);
+      heading.dataset.on = String(state.on === true);
+      lightPower.replaceChildren(power);
       const priority = new Map(primarySettings.map((setting, index) => [setting, index]));
       settings.sort(([left], [right]) => (priority.get(left) ?? primarySettings.length)
         - (priority.get(right) ?? primarySettings.length));
@@ -754,6 +782,7 @@ function showDeviceControls(card) {
           control.title = "Cambiar color";
           const swatch = node("div", "light-color-picker");
           swatch.style.backgroundColor = tint;
+          if (tint) swatch.append(node("span", "", "Cambiar color"));
           const reading = node("output", "light-color-value", tint ? tint.toUpperCase() : "Sin lectura");
           reading.htmlFor = control.id;
           wrapper.append(reading, swatch, colorFavorites(tint, state.controls.temperature));
@@ -801,6 +830,13 @@ function showDeviceControls(card) {
         update({ setting, value: control.type === "range" ? Number(control.value) : control.value });
       });
       controlContainer.append(control);
+      if (light && control.type === "range" && primarySettings.includes(setting)) {
+        const scale = node("div", "light-scale");
+        scale.setAttribute("aria-hidden", "true");
+        scale.append(node("span", "", setting === "brightness" ? control.min + " %" : "Cálida"),
+          node("span", "", setting === "brightness" ? control.max + " %" : "Fría"));
+        wrapper.append(scale);
+      }
       group.append(wrapper);
     }
     if (light) {
@@ -861,6 +897,7 @@ function showDeviceControls(card) {
     busy = true;
     startDeviceUpdate(card.id);
     for (const field of fields.querySelectorAll("button, input, select")) field.disabled = true;
+    if (lightPower.firstElementChild) lightPower.firstElementChild.disabled = true;
     refreshEnergy.disabled = true;
     output.textContent = change === undefined ? "Consultando dispositivo…" : "Aplicando ajuste…";
     try {
@@ -882,6 +919,12 @@ function showDeviceControls(card) {
     }
   }
   update();
+}
+
+function setCardAction(control, label) {
+  control.setAttribute("aria-label", label);
+  control.replaceChildren(node("span", "card-action-label", control.textContent), icon("play", "card-action-icon"));
+  return control;
 }
 
 function renderCard(card) {
@@ -920,6 +963,7 @@ function renderCard(card) {
       const actions = node("div", "camera-card-actions");
       open.classList.add("camera-direct");
       open.textContent = "Ver directo";
+      setCardAction(open, "Ver directo de " + card.label + " desde el panel");
       for (const target of [media, title]) target.addEventListener("click", () => {
         if (performance.now() >= cardSwipeUntil) open.click();
       });
@@ -939,7 +983,7 @@ function renderCard(card) {
     return tile;
   }
   if (card.kind === "app") {
-    tile.append(button("Abrir", () => launch(card.app), "card-open"));
+    tile.append(setCardAction(button("Abrir", () => launch(card.app), "card-open"), "Abrir " + card.label));
     return tile;
   }
   const toggle = button("", () => changePower(catalog.get(card.id)), "switch");
@@ -968,7 +1012,7 @@ function updateCard(tile, card) {
     const activate = tile.querySelector("button");
     const running = runningScenes.has(card.id);
     if (activate.disabled !== running) activate.disabled = running;
-    updateText(activate, running ? "Aplicando…" : "Activar");
+    updateText(activate.querySelector(".card-action-label"), running ? "Aplicando…" : "Activar");
     return;
   }
   const busy = pending.has(card.id);
@@ -1069,9 +1113,13 @@ function showActionCard(card) {
   update();
 }
 
+function cardsPerPage() {
+  return small.matches ? 8 : 15;
+}
+
 function pageCount() {
   const count = activeSpace()?.cards.filter(id => catalog.has(id)).length ?? 0;
-  return Math.max(1, Math.ceil(count / (small.matches ? 4 : 8)));
+  return Math.max(1, Math.ceil(count / cardsPerPage()));
 }
 
 function selectPage(next) {
@@ -1079,29 +1127,32 @@ function selectPage(next) {
   const total = pageCount();
   if (total < 2) return;
   page = (next + total) % total;
+  $("cards").scrollTop = 0;
   renderCards();
 }
 
 function renderCards() {
   if (!spaces) return;
   const grid = $("cards");
-  const size = small.matches ? 4 : 8;
+  const size = cardsPerPage();
   const total = pageCount();
   page = Math.min(page, total - 1);
   const cards = activeSpace().cards.filter(id => catalog.has(id)).slice(page * size, (page + 1) * size)
     .map(id => ({ ...catalog.get(id), id }));
   $("order-cards").disabled = activeSpace().cards.filter(id => catalog.has(id)).length < 2;
-  const columns = small.matches ? Math.min(2, cards.length || 1) :
+  const condensed = cards.length > (small.matches ? 4 : 8);
+  const columns = small.matches ? Math.min(2, cards.length || 1) : condensed ? 3 :
     cards.length > 4 ? Math.ceil(cards.length / 2) : cards.length || 1;
   const rows = Math.max(1, Math.ceil(cards.length / columns));
   if (grid.style.getPropertyValue("--columns") !== String(columns)) grid.style.setProperty("--columns", columns);
   if (grid.style.getPropertyValue("--rows") !== String(rows)) grid.style.setProperty("--rows", rows);
   if (grid.dataset.compact !== String(rows > 1)) grid.dataset.compact = String(rows > 1);
+  grid.toggleAttribute("data-condensed", condensed);
   const placeholder = grid.querySelector(".empty");
   if (cards.length) placeholder?.remove();
   syncVisibleNodes(grid, cards, visibleCardNodes, card => card.kind === "scene" ? JSON.stringify(card) :
     JSON.stringify([card.kind, card.label, card.app, card.cardType, card.viewer, card.place]), renderCard, updateCard);
-  if (cameraPreview && !cameraPreview.tile.isConnected) stopCameraPreview();
+  if (cameraPreview && (condensed || !cameraPreview.tile.isConnected)) stopCameraPreview();
   if (!cards.length && !placeholder) {
     const empty = node("div", "card empty");
     empty.append(node("p", "", "Aún no hay tarjetas en este espacio."),
@@ -1268,7 +1319,7 @@ async function refresh() {
       if ($("sensor-form").hidden) renderSensorList();
       else openSensorEditor(headerSensors.find(entry => entry.id === editingHeaderSensor));
     }
-    if (!$("scene-settings").hidden) refreshSceneChoices();
+    if (!$("scene-settings").hidden && !$("scene-form").hidden) refreshSceneChoices();
     if (!$("spaces").children.length) renderSpaces();
     renderCards();
   } catch (error) {
@@ -1341,7 +1392,7 @@ function showSettingsSection(id) {
   if (id === "integration-settings") refreshIntegrations();
   if (id === "sensor-settings") renderSensorSettings();
   if (id === "diagnostic-settings") refreshDiagnostics();
-  if (id === "scene-settings") renderSceneSettings();
+  if (id === "scene-settings") showSceneList();
 }
 
 for (const tab of settingsButtons) {
@@ -1404,7 +1455,15 @@ async function openShortcut(shortcut) {
 }
 
 function renderShortcuts() {
-  function shortcutButton(item) {
+  function setDockContent(control, glyph, label) {
+    const content = node("span", "dock-button-content");
+    content.append(glyph, node("span", "dock-button-label", label));
+    control.replaceChildren(content);
+    control.title = label;
+    if (!control.hasAttribute("aria-label")) control.setAttribute("aria-label", label);
+  }
+
+  function shortcutButton(item, inDock = false) {
     const shortcut = button(item.label, async () => {
       setHomeMenu(false);
       try {
@@ -1414,10 +1473,12 @@ function renderShortcuts() {
         notify(error.message);
       }
     });
-    shortcut.prepend(icon(shortcutTargets[item.app]?.[1] ?? "device"));
+    const glyph = icon(shortcutTargets[item.app]?.[1] ?? "device");
+    if (inDock) setDockContent(shortcut, glyph, item.label);
+    else shortcut.prepend(glyph);
     return shortcut;
   }
-  $("home-shortcuts").replaceChildren(...shortcuts.map(shortcutButton));
+  $("home-shortcuts").replaceChildren(...shortcuts.map(item => shortcutButton(item)));
   const dock = $("dock-shortcuts");
   const scroll = dock.scrollLeft;
   const sceneButtons = sceneItems.filter(scene => scene.inDock).map(scene => {
@@ -1425,12 +1486,14 @@ function renderShortcuts() {
       setHomeMenu(false);
       applyScene(scene);
     });
-    control.prepend(icon("star"));
     control.setAttribute("aria-label", "Activar escena " + scene.label + " desde la barra inferior");
+    setDockContent(control, icon(sceneGlyph(scene)), scene.label);
     return control;
   });
-  const dockButtons = shortcuts.filter(item => item.inDock).map(shortcutButton);
+  const dockButtons = shortcuts.filter(item => item.inDock).map(item => shortcutButton(item, true));
   dock.replaceChildren(...sceneButtons, ...dockButtons);
+  dock.parentElement.style.setProperty("--dock-count", dock.childElementCount + 1);
+  dock.style.setProperty("--dock-shortcut-count", Math.max(1, dock.childElementCount));
   dock.scrollLeft = scroll;
 }
 
@@ -2924,10 +2987,37 @@ function resetAlarmForm() {
   $("alarm-form").reset();
   $("save-alarm").textContent = "Añadir alarma";
   $("cancel-alarm").hidden = true;
+  $("alarm-form").hidden = true;
+  $("new-alarm").hidden = false;
+}
+
+function openAlarmEditor() {
+  $("alarm-form").hidden = false;
+  $("new-alarm").hidden = true;
+  $("cancel-alarm").hidden = false;
+  $("alarm-time").focus();
+}
+
+function nextClockAlarm(now = new Date()) {
+  const day = localDay(now);
+  const time = localMinute(now);
+  return alarms.filter(alarm => alarm.enabled).map(alarm => ({
+    alarm, tomorrow: alarm.time < time || alarm.lastDay === day,
+  })).sort((a, b) => Number(a.tomorrow) - Number(b.tomorrow) || a.alarm.time.localeCompare(b.alarm.time))[0];
+}
+
+function renderNextAlarm(now) {
+  const next = nextClockAlarm(now);
+  $("next-alarm").hidden = !next;
+  if (!next) return;
+  $("next-alarm-time").dateTime = next.alarm.time;
+  updateText($("next-alarm-time"), next.alarm.time);
+  updateText($("next-alarm-label"), `${next.tomorrow ? "Mañana" : "Hoy"} · ${next.alarm.label}`);
 }
 
 function renderAlarms() {
   updateAlarmIndicator();
+  renderNextAlarm();
   const rows = [...alarms].sort((a, b) => a.time.localeCompare(b.time)).map(alarm => {
     const row = node("li", "clock-row alarm-row");
     row.dataset.enabled = String(alarm.enabled);
@@ -2949,8 +3039,7 @@ function renderAlarms() {
         $("alarm-label").value = alarm.label;
         $("alarm-repeat").checked = alarm.repeat;
         $("save-alarm").textContent = "Guardar cambios";
-        $("cancel-alarm").hidden = false;
-        $("alarm-time").focus();
+        openAlarmEditor();
       }, "quiet"), button("Quitar", () => {
         alarms = alarms.filter(item => item.id !== alarm.id);
         if (editingAlarm === alarm.id) resetAlarmForm();
@@ -3208,7 +3297,7 @@ function showClockSection(section) {
   else renderClockSection();
 }
 
-function openClock(section = clockSection) {
+function openClock(section = "alarms") {
   if ($("clock-tools").open) return;
   activateAlarmAudio();
   resetAlarmForm();
@@ -3227,7 +3316,11 @@ for (const tab of ["alarms", "calendar", "reminders", "weather"]) {
 }
 document.addEventListener("pointerup", activateAlarmAudio, { once: true });
 document.addEventListener("keydown", activateAlarmAudio, { once: true });
-$("cancel-alarm").addEventListener("click", resetAlarmForm);
+$("new-alarm").addEventListener("click", openAlarmEditor);
+$("cancel-alarm").addEventListener("click", () => {
+  resetAlarmForm();
+  $("new-alarm").focus();
+});
 $("alarm-alert").addEventListener("close", stopAlarmAudio);
 $("alarm-form").addEventListener("submit", event => {
   event.preventDefault();
@@ -3236,6 +3329,7 @@ $("alarm-form").addEventListener("submit", event => {
   if (!time) return;
   saveClockAlarm(time, $("alarm-label").value.trim(), $("alarm-repeat").checked, editingAlarm);
   resetAlarmForm();
+  $("new-alarm").focus();
 });
 
 function saveClockAlarm(time, label, repeat, id) {
@@ -3309,8 +3403,10 @@ function updateClock() {
   updateText($("clock"), clockTimeFormat.format(now));
   updateText($("date"), clockDateFormat.format(now));
   checkAlarms(now);
+  if ($("clock-tools").open && clockSection === "alarms") renderNextAlarm(now);
 }
 initWeather(saved?.weather);
+migrateSavedSpaces();
 updateClock();
 updateAlarmIndicator();
 renderShortcuts();
